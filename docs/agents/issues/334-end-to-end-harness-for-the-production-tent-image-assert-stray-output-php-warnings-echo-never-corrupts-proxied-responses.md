@@ -94,7 +94,7 @@ Removing either layer turns at least one row red: L1 regressing makes `tent_harn
 x-httpbin-image: &httpbin_image kennethreitz/httpbin@sha256:<digest latest resolves to today>
 
 x-harness-prod: &harness_prod
-  image: darthjee/tent:${TENT_HARNESS_VERSION:-1.3.0}-verify-${TENT_HARNESS_ARCH:-amd64}
+  image: darthjee/tent:${TENT_HARNESS_VERSION:-unset}-verify-${TENT_HARNESS_ARCH:-unset}
   pull_policy: never
   profiles: [harness]
   depends_on: [harness_httpbin]
@@ -230,7 +230,7 @@ Fixed to deterministic httpbin endpoints: `/json`, `/html`, `/robots.txt`, `/sta
 7. **Stderr, `tent_harness_log`**, per request, in addition to (6): exactly one new `[WARN] OutputGuard discarded 16 bytes of stray output before the response was sent` line, and exactly one new `[DEBUG] OutputGuard stray output excerpt: tent smoke echo\n` line, where `\n` is the literal two characters and the line is a single log line. The byte count of 16 is the echo alone, so a warning leaking into the buffer would raise it, which is a second proof of L1. The escaped excerpt proves log-line forging is blocked.
 8. **Stderr, `tent_harness`**: no `OutputGuard` line at all (`discard` is silent).
 9. **No stderr assertion on the dev services.** `log_errors` is not configured in `dev_tent-base`, so its stderr is not part of the contract.
-10. **Readiness** is established by polling with a bounded timeout. First `http://httpbin/status/204` must answer 204. Then each Tent service is polled on `/status/204`: guarded services (`discard`, `log`) must answer 204; `off` services must answer 200 with a body starting with `tent smoke echo`. Either result proves Apache, PHP, the harness rule and the middleware are all live. No fixed sleep is used anywhere.
+10. **Readiness** is established by polling with a bounded timeout. First `http://httpbin/status/204` must answer 204. Then each Tent service is polled on `/status/204`: guarded services (`discard`, `log`) must answer 204; `tent_harness_off` must answer 200 with a body starting with `tent smoke echo` (its warning goes to stderr), and `tent_harness_dev_off` must answer 200 with a body containing `tent smoke warning` (with `display_errors` on, the warning is printed before the echo). Either result proves Apache, PHP, the harness rule and the middleware are all live. No fixed sleep is used anywhere.
 11. **Failure evidence.** Any assertion failure exits non-zero, dumps the service name, the request, the received body and headers, and the full stderr of the failing container to the job output, then stops. No artefacts are uploaded.
 
 ### Ownership
@@ -306,7 +306,7 @@ Fixed to deterministic httpbin endpoints: `/json`, `/html`, `/robots.txt`, `/sta
 
 - Add `harness/configuration/configure.php`, `harness/configuration/SmokeOutputMiddleware.php` and `harness/run.sh`. The middleware must be `require_once`d explicitly; there is no runtime PSR-4 autoload, so a missing `require_once` is the classic class-not-found failure.
 - The production image serves `/var/www/html/configuration/configure.php`; `dev_tent-base` serves `/home/app/app/source/configuration/configure.php` through its `/var/www/html` link. The two mount targets follow from that, not from preference.
-- Add `harness` and `ci-harness` targets to the `Makefile`, following the existing `ci-*` naming, so CI and a developer run the same command. The default `TENT_HARNESS_VERSION` should come from the Makefile's `VERSION` (passed through the environment) rather than being duplicated, so a version bump does not have to touch `docker-compose.yml`.
+- Add `harness` and `ci-harness` targets to the `Makefile`, following the existing `ci-*` naming, so CI and a developer run the same command. The default `TENT_HARNESS_VERSION` should come from the Makefile's `VERSION` (passed through the environment) rather than being duplicated, so a version bump does not have to touch `docker-compose.yml`: the Compose fallback is the literal `unset`, a tag that never exists, because `scripts/bump_version.sh` only rewrites the Makefile and a `${VAR:?}` guard would break every other `docker compose` command.
 - The harness step lives in the `verify` job definition, guarded by a `when` condition on `target == tent` and `arch == amd64`, and runs `make ci-harness` after `make ci-verify-<< parameters.target >>`. Confirm that Docker Compose v2 is available on `ubuntu-2204:current`; if it is not, install it in the step.
 - The step must run in the same job as the build, since the `-verify-<arch>` tag is local and not shared between jobs.
 - `depends_on` orders startup but does not wait for readiness; the polling in `run.sh` is what makes the ordering reliable.
