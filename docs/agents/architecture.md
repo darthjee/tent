@@ -212,7 +212,7 @@ In the upstream proxy entry, `<UPSTREAM_URL>` is the upstream base URL plus the 
 The Apache access log is a separate stream from the PHP `Logger`. Apache writes it after PHP returns, so neither `LOG_LEVEL` nor any PHP class or `configuration/` rule affects it. It is configured by the published `darthjee/tent` image:
 
 - `TENT_ACCESS_LOG_FORMAT` selects a named preset: `safe` (default when unset or empty; no query string, no `Referer`) or `combined` (the stock Debian format). Any other value stops Apache from starting.
-- `*.conf` files mounted under `/etc/apache2/tent.d/` are included after the presets, so a drop-in always wins over the variable.
+- `*.conf` files mounted under `/etc/apache2/tent.d/` are included last in `conf-enabled`, by `zz-tent-1-overrides.conf` (source: `dockerfiles/tent/apache/zz-tent-1-overrides.conf`). A drop-in therefore always wins over the variable, and over the image's and the distribution's other `conf-enabled` settings.
 
 See the [Tent reference guide](../guides/tent/reference.md) for the consumer-facing documentation.
 
@@ -220,8 +220,8 @@ See the [Tent reference guide](../guides/tent/reference.md) for the consumer-fac
 
 `ResponseSender` emits status and headers only after the whole pipeline has run, so a PHP diagnostic printed during a request would corrupt the response: body prefixed, headers dropped, status forced to 200. `OutputGuard` prevents this in code; as a second layer, the published `darthjee/tent` image logs diagnostics instead of displaying them:
 
-- `/usr/local/etc/php/conf.d/tent.ini` (source: `dockerfiles/tent/php/tent.ini`) sets `display_errors = Off`, `log_errors = On` and the upload limits. `error_log` is left unset, so under mod_php engine diagnostics go to the Apache error log, which is linked to stderr. That is the same stream as the PHP `Logger`'s `error_log()` output.
-- `/etc/apache2/conf-enabled/00-tent-0-php-log-level.conf` (source: `dockerfiles/tent/apache/00-tent-0-php-log-level.conf`) sets `LogLevel warn php:info`. Without it, deprecations are dropped. The file name must sort before `00-tent-access-log.conf`, which includes `tent.d`, so that a drop-in there can still override the level.
+- `/usr/local/etc/php/conf.d/tent.ini` (source: `dockerfiles/tent/php/tent.ini`) sets `display_errors = Off`, `log_errors = On`, `expose_php = Off` (see [Server identity](#server-identity)) and the upload limits. `error_log` is left unset, so under mod_php engine diagnostics go to the Apache error log, which is linked to stderr. That is the same stream as the PHP `Logger`'s `error_log()` output.
+- `/etc/apache2/conf-enabled/00-tent-0-php-log-level.conf` (source: `dockerfiles/tent/apache/00-tent-0-php-log-level.conf`) sets `LogLevel warn php:info`. Without it, deprecations are dropped. The file name must sort before `zz-tent-1-overrides.conf`, which includes `tent.d`, so that a drop-in there can still override the level.
 
 | Prefix on stderr | What is logged with it |
 |------------------|------------------------|
@@ -239,6 +239,21 @@ Consumers override PHP settings with a `/usr/local/etc/php/conf.d/zz-<name>.ini`
 **Beyond the image:** these settings cover only PHP diagnostics in the published image. Other stray output (a stray `echo`, a byte order mark), and source-tarball deployments, which use their own PHP configuration, are covered by [`OutputGuard`](#outputguard-sourcesourcelibserviceoutputguardphp).
 
 See [PHP error output](../guides/tent/reference.md#php-error-output) in the reference guide for the consumer-facing documentation.
+
+#### Server identity
+
+The published `darthjee/tent` image does not advertise its software versions:
+
+- `expose_php = Off` in `tent.ini` stops mod_php from adding `X-Powered-By` to any response, static files included, since every request goes through `index.php`.
+- `/etc/apache2/conf-enabled/zz-tent-0-server-identity.conf` (source: `dockerfiles/tent/apache/zz-tent-0-server-identity.conf`) sets `ServerTokens Prod` (`Server: Apache`) and `ServerSignature Off` (no version footer on Apache's own error pages).
+
+Apache includes `conf-enabled/*.conf` in alphabetical order, so the file names carry the ordering. The identity file must sort after the distribution's `security.conf`, which sets `ServerTokens OS` and `ServerSignature On`, and before `zz-tent-1-overrides.conf`, so that a `tent.d` drop-in can restore either value.
+
+Headers sent by upstream backends are not filtered, `X-Powered-By` included; only `Server` is replaced by Apache with its own value. The `dev_tent`, `dev_tent-base` and `tent-test` images do not have these settings.
+
+`scripts/build_docker_image.sh` checks them when it verifies the `tent` image only: `expose_php` is off, and real requests show the expected headers and error page, both by default and with a `tent.d` override. The [end-to-end harness](dev-app.md#end-to-end-harness-production-image) does not check them and keeps ignoring `Server` and `X-Powered-By`.
+
+See [Server identity](../guides/tent/reference.md#server-identity) in the reference guide for the consumer-facing documentation.
 
 ---
 

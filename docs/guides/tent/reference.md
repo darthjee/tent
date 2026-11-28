@@ -7,9 +7,10 @@
 | `/var/www/html/configuration/` | PHP rule files (mount your config here)      |
 | `/var/www/html/static/`        | Static files served by `StaticFileHandler`   |
 | `./cache` (default, relative)  | File cache written by `FileCacheMiddleware`  |
-| `/etc/apache2/tent.d/`         | Apache overrides (`*.conf`; mount a file or a directory) for the [access log](#access-log) and the [PHP log level](#overriding-the-defaults). Always wins over `TENT_ACCESS_LOG_FORMAT` |
+| `/etc/apache2/tent.d/`         | Apache overrides (`*.conf`; mount a file or a directory), for example for the [access log](#access-log), the [PHP log level](#overriding-the-defaults) and the [server identity](#server-identity). Loads last in `conf-enabled`, so it wins over `TENT_ACCESS_LOG_FORMAT`, the image's other Apache settings and the distribution's `conf-enabled` settings |
 | `/usr/local/etc/php/conf.d/tent.ini` | Production PHP settings shipped by the `darthjee/tent` image. Do not mount over it; add a [`zz-*.ini` file](#overriding-the-defaults) |
 | `/etc/apache2/conf-enabled/00-tent-0-php-log-level.conf` | Log level shipped by the `darthjee/tent` image (`LogLevel warn php:info`). Override it through `/etc/apache2/tent.d/` |
+| `/etc/apache2/conf-enabled/zz-tent-0-server-identity.conf` | [Server identity](#server-identity) shipped by the `darthjee/tent` image (`ServerTokens Prod`, `ServerSignature Off`). Override it through `/etc/apache2/tent.d/` |
 
 ## Handlers
 
@@ -92,7 +93,7 @@ Each preset logs the same request, `GET /probe?token=SMOKE` with `Referer: http:
 
 ### Drop-in overrides
 
-Tent loads every `*.conf` file in `/etc/apache2/tent.d/` after the presets, so **a drop-in always wins** over `TENT_ACCESS_LOG_FORMAT`.
+Tent loads every `*.conf` file in `/etc/apache2/tent.d/` last in Apache's `conf-enabled`, after both the image's and the distribution's files. So **a drop-in always wins** over `TENT_ACCESS_LOG_FORMAT`, the image's [log level](#overriding-the-defaults) and [server identity](#server-identity), and the distribution's `conf-enabled` settings.
 
 To change the format, redefine the `combined` and `vhost_combined` format names. The image's virtual host already logs through `combined`, so declaring a new format name with another global `CustomLog` does not replace its line.
 
@@ -117,6 +118,59 @@ The `safe` preset does not remove every sensitive value:
 - **Client address** (`%h`) is personal data. When Tent sits behind a reverse proxy, it is the proxy's address, not the end user's.
 - **HTTP Basic user name** (`%u`): when a request sends `Authorization: Basic`, its user name is logged, although Apache authentication is not configured. The password is not logged. If your clients send an API key as the user name, use a drop-in format without `%u`.
 - **Apache error log** (stderr): neither the presets nor `LogFormat` change it. Apache appends `referer: <value>`, query string included, to the error-log lines written while serving a request that sent that header. This includes the [PHP diagnostics](#php-error-output) and the messages Tent writes at any `LOG_LEVEL`.
+
+## Server identity
+
+The `darthjee/tent` image does not advertise the versions of the software it runs on. These settings configure the image, so they are not `configuration/` rules. The development and test images (`darthjee/dev_tent` and `darthjee/tent-test`) do not have them.
+
+| What the client receives | `darthjee/tent` image | Setting |
+|--------------------------|-----------------------|---------|
+| `X-Powered-By` header | Not added by Tent, on static files too | `expose_php = Off` in `/usr/local/etc/php/conf.d/tent.ini` |
+| `Server` header | `Server: Apache` | `ServerTokens Prod` in `/etc/apache2/conf-enabled/zz-tent-0-server-identity.conf` |
+| Footer of the error pages Apache generates | None | `ServerSignature Off` in the same file |
+
+`Server: Apache` still names the software: `ServerTokens` cannot remove the header.
+
+### Restoring the version details
+
+Mount your own files to get the versions back. The Apache and PHP settings are independent, so use only the file you need.
+
+**`Server` header and error page footer.** Mount a `*.conf` file in [`/etc/apache2/tent.d/`](#drop-in-overrides). For example, this `server-identity.conf`:
+
+```apache
+ServerTokens OS
+ServerSignature On
+```
+
+With it, Tent sends `Server: Apache/2.4.x (Debian)`, and the error pages Apache generates end with a footer naming that version.
+
+**`X-Powered-By` header.** Mount a file named `/usr/local/etc/php/conf.d/zz-<name>.ini`, as for any other [PHP setting](#overriding-the-defaults). For example, this `zz-expose-php.ini`:
+
+```ini
+expose_php = On
+```
+
+With it, Tent adds `X-Powered-By: PHP/8.4.x` to its responses, static files included, and the Apache startup line in the error log lists the PHP version.
+
+With Docker Compose, to restore both:
+
+```yaml
+services:
+  proxy:
+    image: darthjee/tent:latest
+    volumes:
+      - ./proxy/apache/server-identity.conf:/etc/apache2/tent.d/server-identity.conf:ro
+      - ./proxy/php/zz-expose-php.ini:/usr/local/etc/php/conf.d/zz-expose-php.ini:ro
+```
+
+With `docker run`, pass each entry with `-v`.
+
+### Upstream headers
+
+These settings cover only what the Tent container adds itself. They do not filter what your upstream backends send:
+
+- An upstream `X-Powered-By` header is forwarded to the client unchanged. With `expose_php = On`, the response carries both Tent's line and the upstream one.
+- An upstream `Server` header does not reach the client: Apache replaces it with its own value.
 
 ## Stray output
 
@@ -334,5 +388,23 @@ When you upgrade a `darthjee/tent` image which did not have these settings:
 When you upgrade from a version without the [output guard](#stray-output), with the Docker images or the source tarball:
 
 - **Stray output is now discarded by default; set `TENT_OUTPUT_GUARD=off` to restore the previous behaviour.** This affects debugging with `echo` or `var_dump()`, warnings printed by `display_errors`, and custom code which prints and then calls `exit`, or writes straight to the output.
+
+When you upgrade a `darthjee/tent` image which did not have the [server identity](#server-identity) settings:
+
+- **`Server` and `X-Powered-By` change.** Monitoring, tests or scripts which read them now see `Server: Apache`, and no `X-Powered-By` from Tent.
+- **Apache's error pages lose their version footer.**
+- **The PHP version is gone from the Apache startup line** (`AH00163: ... configured`) in the error log. The Apache version and `(Debian)` remain.
+- **More of your `tent.d` files applies.** A line which a distribution file used to override, such as `TraceEnable`, now takes effect. Remove the line if you do not want that.
+- **Check your own `conf-enabled` files.** A file in `/etc/apache2/conf-enabled/` which sets `ServerTokens` or `ServerSignature`, and whose name sorts between `security.conf` and `zz-tent-0-server-identity.conf`, no longer wins. Move the setting to `/etc/apache2/tent.d/`.
+- **Images built `FROM darthjee/tent` inherit all of this.**
+- **To restore the previous values**, with the files described in [Restoring the version details](#restoring-the-version-details):
+
+  | Previous value | Setting | Where |
+  |----------------|---------|-------|
+  | `Server: Apache/2.4.x (Debian)` | `ServerTokens OS` | A `*.conf` file in `/etc/apache2/tent.d/` |
+  | Error page footer | `ServerSignature On` | A `*.conf` file in `/etc/apache2/tent.d/` |
+  | `X-Powered-By`, and the PHP version in the startup line | `expose_php = On` | A `zz-<name>.ini` file in `/usr/local/etc/php/conf.d/` |
+
+- **The development and test images are unchanged** by these settings.
 
 [← Back to How to Use darthjee/tent](../how-to-use-tent.md)

@@ -34,8 +34,9 @@ image_config() {
   EXTRA_BUILD_CONTEXT=""
   # Per-image check extras (empty unless set in the image's branch below):
   # extensions/composer for dev_tent-base; deploy tooling, Apache access log,
-  # PHP log level and PHP diagnostics handling for tent; the expected
-  # display_errors setting (off in production, on in the dev and test images).
+  # PHP log level, PHP diagnostics handling and server identity (no runtime
+  # versions advertised) for tent; the expected display_errors setting (off in
+  # production, on in the dev and test images).
   CHECK_EXTENSIONS=""
   CHECK_COMPOSER=""
   CHECK_DEPLOY=""
@@ -43,6 +44,7 @@ image_config() {
   CHECK_DISPLAY_ERRORS=""
   CHECK_PHP_LOG_LEVEL=""
   CHECK_PHP_DIAGNOSTICS=""
+  CHECK_SERVER_IDENTITY=""
 
   case "$image" in
     tent)
@@ -58,6 +60,7 @@ image_config() {
       CHECK_DISPLAY_ERRORS=off
       CHECK_PHP_LOG_LEVEL=true
       CHECK_PHP_DIAGNOSTICS=true
+      CHECK_SERVER_IDENTITY=true
       ;;
     tent-test)
       DOCKERFILE="dockerfiles/tent-test/Dockerfile"
@@ -119,6 +122,8 @@ arch_config() {
 # between the images: production must hide and log PHP diagnostics, while the
 # dev and test images deliberately keep showing them. The CLI reads the same
 # conf.d as mod_php.
+# CHECK_SERVER_IDENTITY (set for the production image only) requires expose_php
+# off; nothing is asserted about expose_php on the other images.
 read -r -d '' CHECK_PHP <<'PHP' || true
 $failures = [];
 
@@ -177,6 +182,10 @@ if ($displayErrors === 'off') {
     }
 } elseif ($displayErrors !== '') {
     $failures[] = "unknown EXPECTED_DISPLAY_ERRORS: $displayErrors";
+}
+
+if (getenv('CHECK_SERVER_IDENTITY') && !$isOff('expose_php')) {
+    $failures[] = 'ini expose_php: expected off, got ' . $got('expose_php');
 }
 
 $expectedMachine = getenv('EXPECTED_MACHINE');
@@ -347,7 +356,7 @@ check_access_log() (
 )
 
 # PHP log-level contract for the tent image: the conf raising mod_php to info
-# is enabled and loads before the access-log conf (which includes tent.d, so a
+# is enabled and loads before the overrides conf (which includes tent.d, so a
 # drop-in there can still override the level), and the production ini is
 # world-readable. Runs without set -e so every failure is collected and
 # reported together.
@@ -355,7 +364,7 @@ read -r -d '' CHECK_PHP_LOG_LEVEL_SH <<'SH' || true
 failures=()
 conf_dir=/etc/apache2/conf-enabled
 level_conf=00-tent-0-php-log-level.conf
-access_conf=00-tent-access-log.conf
+overrides_conf=zz-tent-1-overrides.conf
 ini=/usr/local/etc/php/conf.d/tent.ini
 
 if [ -f "$conf_dir/$level_conf" ]; then
@@ -366,9 +375,9 @@ else
 fi
 
 # C locale order is the order Apache includes the files in.
-order="$(LC_ALL=C ls "$conf_dir/" | grep -xF -e "$level_conf" -e "$access_conf" | tr '\n' ' ')"
-[ "$order" = "$level_conf $access_conf " ] \
-  || failures+=("$conf_dir: expected $level_conf before $access_conf, got: ${order:-neither}")
+order="$(LC_ALL=C ls "$conf_dir/" | grep -xF -e "$level_conf" -e "$overrides_conf" | tr '\n' ' ')"
+[ "$order" = "$level_conf $overrides_conf " ] \
+  || failures+=("$conf_dir: expected $level_conf before $overrides_conf, got: ${order:-neither}")
 
 mode="$(stat -c %a "$ini" 2>/dev/null)"
 [ "$mode" = "644" ] || failures+=("$ini: expected mode 644, got ${mode:-missing}")
@@ -508,6 +517,130 @@ PHP
     -v "${config_dir}/configure.php:/var/www/html/configuration/configure.php:ro"
 )
 
+# Server identity contract for the tent image: neither PHP nor Apache advertises
+# its version (Server is just "Apache", no X-Powered-By, no version footer on
+# Apache's error pages) and a /etc/apache2/tent.d drop-in still wins. Starts
+# Apache as the image's default user, requests a 404 answered by Tent (/probe)
+# and one answered by Apache itself (/%2f, an encoded slash) and asserts on
+# both according to $EXPECT:
+#   default   nothing mounted
+#   override  a drop-in setting ServerTokens Major and ServerSignature On
+# Runs without set -e so every failure is collected and reported together.
+read -r -d '' CHECK_SERVER_IDENTITY_SH <<'SH' || true
+failures=()
+log=/tmp/out
+headers=""
+body=""
+server=""
+ready=""
+
+# In foreground mode Apache signals its whole process group on shutdown, which
+# includes this script.
+trap ':' TERM
+
+apache2-foreground >>"$log" 2>&1 &
+apache_pid=$!
+
+# Poll until Apache answers (any status), giving up early if it exits.
+for _ in $(seq 1 150); do
+  if curl -s -o /dev/null --max-time 10 http://localhost/; then
+    ready=true
+    break
+  fi
+  kill -0 "$apache_pid" 2>/dev/null || break
+  sleep 0.2
+done
+
+# Requests <path>, leaving the response headers (CR stripped) in $headers and
+# the body in $body, then asserts on the status and headers.
+request() {
+  rm -f /tmp/headers /tmp/body
+  curl -s --max-time 10 -D /tmp/headers -o /tmp/body "http://localhost$1" \
+    || failures+=("request failed: $1")
+  headers="$(tr -d '\r' < /tmp/headers)"
+  body="$(cat /tmp/body)"
+
+  grep -q '^HTTP/1\.1 404 ' <<<"$headers" \
+    || failures+=("$1: expected status 404, got: $(head -n 1 <<<"$headers")")
+  grep -qxF "$server" <<<"$headers" \
+    || failures+=("$1: expected '$server', got '$(grep -i '^server:' <<<"$headers")'")
+  ! grep -qi '^x-powered-by:' <<<"$headers" \
+    || failures+=("$1: response carries $(grep -i '^x-powered-by:' <<<"$headers")")
+}
+
+case "${EXPECT:-}" in
+  default) server='Server: Apache' ;;
+  override) server='Server: Apache/2' ;;
+  *) failures+=("unknown EXPECT: ${EXPECT:-unset}") ;;
+esac
+
+if [ -z "$ready" ]; then
+  failures+=("Apache did not become ready (user=$(id -un))")
+elif [ -n "$server" ]; then
+  request /probe
+
+  # $body then holds the /%2f error page.
+  request /%2f
+  grep -qF 'was not found on this server' <<<"$body" \
+    || failures+=("/%2f: body is not Apache's 404 page")
+
+  if [ "$EXPECT" = "default" ]; then
+    ! grep -qF '<address>' <<<"$body" \
+      || failures+=("/%2f: error page has an <address> footer")
+    ! grep -qF 'Apache/' <<<"$body" \
+      || failures+=("/%2f: error page shows the Apache version")
+  else
+    grep -qF '<address>Apache/2 ' <<<"$body" \
+      || failures+=("/%2f: expected the error page footer: <address>Apache/2 ")
+  fi
+fi
+
+kill "$apache_pid" 2>/dev/null
+wait "$apache_pid" 2>/dev/null
+
+if [ "${#failures[@]}" -gt 0 ]; then
+  printf 'Server identity check FAILED: (EXPECT=%s)\n' "${EXPECT:-unset}" >&2
+  printf '  - %s\n' "${failures[@]}" >&2
+  printf 'Apache output:\n' >&2
+  cat "$log" >&2
+  exit 1
+fi
+
+echo "Server identity check OK (EXPECT=$EXPECT, $(id -un))"
+SH
+
+# Runs CHECK_SERVER_IDENTITY_SH in a fresh container of <ref>; the remaining
+# arguments are extra "docker run" options. No --user: Apache runs as the
+# image's default user (app).
+run_server_identity_case() {
+  local ref="$1"
+  shift
+
+  docker run --rm --platform "$PLATFORM" "$@" \
+    --entrypoint bash \
+    "$ref" \
+    -c "$CHECK_SERVER_IDENTITY_SH"
+}
+
+# Runs both server identity cases against <ref>. The body is a subshell, so the
+# EXIT trap removing the drop-in temp dir stays local to this function.
+check_server_identity() (
+  ref="$1"
+  dropin_dir="$(mktemp -d)"
+  trap 'rm -rf "$dropin_dir"' EXIT
+
+  mkdir "${dropin_dir}/tent.d"
+  printf '%s\n' 'ServerTokens Major' 'ServerSignature On' \
+    > "${dropin_dir}/tent.d/zz-test.conf"
+  # Readable by the image's user (uid 1000), whatever the host umask is.
+  chmod 755 "$dropin_dir" "${dropin_dir}/tent.d"
+  chmod 644 "${dropin_dir}/tent.d/zz-test.conf"
+
+  run_server_identity_case "$ref" -e EXPECT=default
+  run_server_identity_case "$ref" -e EXPECT=override \
+    -v "${dropin_dir}/tent.d:/etc/apache2/tent.d:ro"
+)
+
 check_image() {
   local image="$1"
   local arch="$2"
@@ -533,6 +666,7 @@ check_image() {
     -e "EXPECTED_MACHINE=${EXPECTED_MACHINE}" \
     -e "EXPECTED_EXTENSIONS=${CHECK_EXTENSIONS}" \
     -e "EXPECTED_DISPLAY_ERRORS=${CHECK_DISPLAY_ERRORS}" \
+    -e "CHECK_SERVER_IDENTITY=${CHECK_SERVER_IDENTITY}" \
     --entrypoint php \
     "$ref" \
     -r "$CHECK_PHP"
@@ -566,6 +700,10 @@ check_image() {
 
   if [[ -n "$CHECK_PHP_DIAGNOSTICS" ]]; then
     check_php_diagnostics "$ref"
+  fi
+
+  if [[ -n "$CHECK_SERVER_IDENTITY" ]]; then
+    check_server_identity "$ref"
   fi
 }
 
