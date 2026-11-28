@@ -90,6 +90,13 @@ docker compose run --rm api_dev composer tests
 docker compose run --rm api_dev php bin/migrate_databases.php  # Run DB migrations
 ```
 
+### End-to-end harness (production image)
+```bash
+make harness ARCH=<host arch>   # Build the verify tag (amd64 or arm64) and run the harness
+make ci-harness ARCH=<arch>     # Run against an existing verify tag
+```
+See [End-to-end harness](docs/agents/dev-app.md#end-to-end-harness-production-image). `harness/` is owned by the `harness` agent.
+
 ### Startup
 ```bash
 make build && docker compose up   # Full setup
