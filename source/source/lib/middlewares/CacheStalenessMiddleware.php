@@ -172,6 +172,12 @@ class CacheStalenessMiddleware extends Middleware
     private int $sentinelTtlSeconds;
 
     /**
+     * @var callable Returns the current Unix timestamp, used both to date a sentinel and to
+     *               compute ages.
+     */
+    private $clock;
+
+    /**
      * @param FolderLocation           $location                  Base folder location for caching,
      *                                                            the same as the one of
      *                                                            `FileCacheMiddleware`. The entry
@@ -202,6 +208,9 @@ class CacheStalenessMiddleware extends Middleware
      *                                                            twice the 30s total cURL timeout
      *                                                            of the refresh client. A value
      *                                                            `<= 0` means it never expires.
+     * @param callable|null            $clock                     Optional override for the current
+     *                                                            time. Returns an integer Unix
+     *                                                            timestamp. Defaults to `time()`.
      * @throws \InvalidArgumentException If $evictOn has invalid entries.
      */
     public function __construct(
@@ -215,7 +224,8 @@ class CacheStalenessMiddleware extends Middleware
         ?array $allowedHeaders = null,
         string $mode = 'deny',
         ?array $evictOn = null,
-        ?int $sentinelTtlSeconds = null
+        ?int $sentinelTtlSeconds = null,
+        ?callable $clock = null
     ) {
         $this->maxAgeSeconds = $maxAgeSeconds;
         $this->host = $host;
@@ -223,6 +233,7 @@ class CacheStalenessMiddleware extends Middleware
         $this->scheduler = $scheduler ?? self::defaultScheduler(...);
         $this->evictionPolicy = EvictionPolicy::build($evictOn);
         $this->sentinelTtlSeconds = $sentinelTtlSeconds ?? self::DEFAULT_SENTINEL_TTL_SECONDS;
+        $this->clock = $clock ?? time(...);
     }
 
     /**
@@ -316,7 +327,7 @@ class CacheStalenessMiddleware extends Middleware
             return;
         }
 
-        $age = time() - $timestamp;
+        $age = $this->now() - $timestamp;
 
         if ($age <= $this->maxAgeSeconds) {
             return;
@@ -367,7 +378,7 @@ class CacheStalenessMiddleware extends Middleware
         }
 
         // A TTL <= 0 never expires, so the sentinel is not even read.
-        $age = $this->sentinelTtlSeconds <= 0 ? null : $this->sentinelAge($sentinel, time());
+        $age = $this->sentinelTtlSeconds <= 0 ? null : $this->sentinelAge($sentinel, $this->now());
 
         if ($this->isFresh($age)) {
             Logger::debug('[stale] - refresh already in progress, skipping — uri: ' . $request->requestPath());
@@ -541,7 +552,17 @@ class CacheStalenessMiddleware extends Middleware
      */
     private function writeSentinel(string $sentinel): void
     {
-        FileUtils::writeAtomically($sentinel, (string) time());
+        FileUtils::writeAtomically($sentinel, (string) $this->now());
+    }
+
+    /**
+     * Returns the current time, as given by the clock.
+     *
+     * @return integer The current Unix timestamp.
+     */
+    private function now(): int
+    {
+        return ($this->clock)();
     }
 
     /**

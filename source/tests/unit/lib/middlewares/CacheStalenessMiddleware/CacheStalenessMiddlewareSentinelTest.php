@@ -326,6 +326,58 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         $this->assertSame([], $this->messagesAt($logger, 'warn'));
     }
 
+    public function entryAgeProvider(): array
+    {
+        // Current time and number of refreshes, for an entry stored at 1000 with a max age of 300.
+        return [
+            'age equal to the max age' => [1300, 0],
+            'age over the max age' => [1400, 1],
+        ];
+    }
+
+    /**
+     * @dataProvider entryAgeProvider
+     */
+    public function testEntryAgeIsComputedAgainstTheClock(int $now, int $expectedRefreshes)
+    {
+        $this->setEntryTimestamp(1000);
+
+        $this->buildMiddleware(clock: $this->fixedClock($now))->processResponse($this->request->response());
+
+        $this->assertCount($expectedRefreshes, $this->scheduled);
+    }
+
+    public function testSentinelHoldsTheTimeOfTheClock()
+    {
+        $this->setEntryTimestamp(1000);
+
+        $this->buildMiddleware(clock: $this->fixedClock(1400))->processResponse($this->request->response());
+
+        $this->assertSame(['1400'], $this->scheduledContents);
+    }
+
+    public function testSentinelAgeEqualToTheTtlByTheClockDebounces()
+    {
+        $this->setEntryTimestamp(100);
+        file_put_contents($this->sentinel, '1000');
+
+        $this->buildMiddleware(60, $this->fixedClock(1060))->processResponse($this->request->response());
+
+        $this->assertSame([], $this->scheduled);
+        $this->assertStringEqualsFile($this->sentinel, '1000');
+    }
+
+    public function testSentinelAgeOverTheTtlByTheClockIsTakenOver()
+    {
+        $this->setEntryTimestamp(100);
+        file_put_contents($this->sentinel, '1000');
+
+        $this->buildMiddleware(60, $this->fixedClock(1061))->processResponse($this->request->response());
+
+        $this->assertSame(['1061'], $this->scheduledContents);
+        $this->assertSame(1, $this->refreshes);
+    }
+
     private function sentinelState(): array
     {
         clearstatcache();
@@ -382,8 +434,11 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         return $method->invoke($middleware, ...$arguments);
     }
 
-    private function buildMiddleware(?int $sentinelTtlSeconds = null): CacheStalenessMiddleware
-    {
+    private function buildMiddleware(
+        ?int $sentinelTtlSeconds = null,
+        ?callable $clock = null,
+        ?callable $scheduler = null
+    ): CacheStalenessMiddleware {
         $httpClient = $this->createMock(HttpClientInterface::class);
         $httpClient->method('request')
             ->willReturnCallback(function () {
@@ -397,13 +452,30 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
             300,
             'http://api:80',
             $httpClient,
-            function (callable $task) {
+            $scheduler ?? function (callable $task) {
                 $this->scheduled[] = $this->sentinelState();
                 $this->scheduledContents[] = is_file($this->sentinel) ? file_get_contents($this->sentinel) : null;
                 $task();
             },
-            sentinelTtlSeconds: $sentinelTtlSeconds
+            sentinelTtlSeconds: $sentinelTtlSeconds,
+            clock: $clock
         );
+    }
+
+    private function fixedClock(int $now): callable
+    {
+        return fn (): int => $now;
+    }
+
+    /**
+     * Rewrites the timestamp of the served cache entry.
+     */
+    private function setEntryTimestamp(int $timestamp): void
+    {
+        $metaFile = $this->request->cacheHit()->cache()->metaFilePath();
+        $meta = json_decode(file_get_contents($metaFile), true);
+        $meta['timestamp'] = $timestamp;
+        file_put_contents($metaFile, json_encode($meta));
     }
 
     private function buildStaleRequest(): ProcessingRequest
