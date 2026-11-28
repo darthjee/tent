@@ -517,6 +517,130 @@ PHP
     -v "${config_dir}/configure.php:/var/www/html/configuration/configure.php:ro"
 )
 
+# Server identity contract for the tent image: neither PHP nor Apache advertises
+# its version (Server is just "Apache", no X-Powered-By, no version footer on
+# Apache's error pages) and a /etc/apache2/tent.d drop-in still wins. Starts
+# Apache as the image's default user, requests a 404 answered by Tent (/probe)
+# and one answered by Apache itself (/%2f, an encoded slash) and asserts on
+# both according to $EXPECT:
+#   default   nothing mounted
+#   override  a drop-in setting ServerTokens Major and ServerSignature On
+# Runs without set -e so every failure is collected and reported together.
+read -r -d '' CHECK_SERVER_IDENTITY_SH <<'SH' || true
+failures=()
+log=/tmp/out
+headers=""
+body=""
+server=""
+ready=""
+
+# In foreground mode Apache signals its whole process group on shutdown, which
+# includes this script.
+trap ':' TERM
+
+apache2-foreground >>"$log" 2>&1 &
+apache_pid=$!
+
+# Poll until Apache answers (any status), giving up early if it exits.
+for _ in $(seq 1 150); do
+  if curl -s -o /dev/null --max-time 10 http://localhost/; then
+    ready=true
+    break
+  fi
+  kill -0 "$apache_pid" 2>/dev/null || break
+  sleep 0.2
+done
+
+# Requests <path>, leaving the response headers (CR stripped) in $headers and
+# the body in $body, then asserts on the status and headers.
+request() {
+  rm -f /tmp/headers /tmp/body
+  curl -s --max-time 10 -D /tmp/headers -o /tmp/body "http://localhost$1" \
+    || failures+=("request failed: $1")
+  headers="$(tr -d '\r' < /tmp/headers)"
+  body="$(cat /tmp/body)"
+
+  grep -q '^HTTP/1\.1 404 ' <<<"$headers" \
+    || failures+=("$1: expected status 404, got: $(head -n 1 <<<"$headers")")
+  grep -qxF "$server" <<<"$headers" \
+    || failures+=("$1: expected '$server', got '$(grep -i '^server:' <<<"$headers")'")
+  ! grep -qi '^x-powered-by:' <<<"$headers" \
+    || failures+=("$1: response carries $(grep -i '^x-powered-by:' <<<"$headers")")
+}
+
+case "${EXPECT:-}" in
+  default) server='Server: Apache' ;;
+  override) server='Server: Apache/2' ;;
+  *) failures+=("unknown EXPECT: ${EXPECT:-unset}") ;;
+esac
+
+if [ -z "$ready" ]; then
+  failures+=("Apache did not become ready (user=$(id -un))")
+elif [ -n "$server" ]; then
+  request /probe
+
+  # $body then holds the /%2f error page.
+  request /%2f
+  grep -qF 'was not found on this server' <<<"$body" \
+    || failures+=("/%2f: body is not Apache's 404 page")
+
+  if [ "$EXPECT" = "default" ]; then
+    ! grep -qF '<address>' <<<"$body" \
+      || failures+=("/%2f: error page has an <address> footer")
+    ! grep -qF 'Apache/' <<<"$body" \
+      || failures+=("/%2f: error page shows the Apache version")
+  else
+    grep -qF '<address>Apache/2 ' <<<"$body" \
+      || failures+=("/%2f: expected the error page footer: <address>Apache/2 ")
+  fi
+fi
+
+kill "$apache_pid" 2>/dev/null
+wait "$apache_pid" 2>/dev/null
+
+if [ "${#failures[@]}" -gt 0 ]; then
+  printf 'Server identity check FAILED: (EXPECT=%s)\n' "${EXPECT:-unset}" >&2
+  printf '  - %s\n' "${failures[@]}" >&2
+  printf 'Apache output:\n' >&2
+  cat "$log" >&2
+  exit 1
+fi
+
+echo "Server identity check OK (EXPECT=$EXPECT, $(id -un))"
+SH
+
+# Runs CHECK_SERVER_IDENTITY_SH in a fresh container of <ref>; the remaining
+# arguments are extra "docker run" options. No --user: Apache runs as the
+# image's default user (app).
+run_server_identity_case() {
+  local ref="$1"
+  shift
+
+  docker run --rm --platform "$PLATFORM" "$@" \
+    --entrypoint bash \
+    "$ref" \
+    -c "$CHECK_SERVER_IDENTITY_SH"
+}
+
+# Runs both server identity cases against <ref>. The body is a subshell, so the
+# EXIT trap removing the drop-in temp dir stays local to this function.
+check_server_identity() (
+  ref="$1"
+  dropin_dir="$(mktemp -d)"
+  trap 'rm -rf "$dropin_dir"' EXIT
+
+  mkdir "${dropin_dir}/tent.d"
+  printf '%s\n' 'ServerTokens Major' 'ServerSignature On' \
+    > "${dropin_dir}/tent.d/zz-test.conf"
+  # Readable by the image's user (uid 1000), whatever the host umask is.
+  chmod 755 "$dropin_dir" "${dropin_dir}/tent.d"
+  chmod 644 "${dropin_dir}/tent.d/zz-test.conf"
+
+  run_server_identity_case "$ref" -e EXPECT=default
+  run_server_identity_case "$ref" -e EXPECT=override \
+    -v "${dropin_dir}/tent.d:/etc/apache2/tent.d:ro"
+)
+
 check_image() {
   local image="$1"
   local arch="$2"
@@ -576,6 +700,10 @@ check_image() {
 
   if [[ -n "$CHECK_PHP_DIAGNOSTICS" ]]; then
     check_php_diagnostics "$ref"
+  fi
+
+  if [[ -n "$CHECK_SERVER_IDENTITY" ]]; then
+    check_server_identity "$ref"
   fi
 }
 
