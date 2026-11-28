@@ -24,6 +24,7 @@ Delegate implementation, exploration, and planning work to the right agent. Neve
 | `frontend` | `dev/frontend/` — React/Vite frontend app and Jasmine tests |
 | `infra` | `dockerfiles/`, `scripts/`, `docker_volumes/` — Docker images, CI scripts, volume layout |
 | `product-dev-extending` | `docs/` (excluding `docs/agents/`) — developer-facing extension guides (middlewares, matchers, handlers), verified against the real interfaces |
+| `harness` | `harness/` — end-to-end harness verifying the production image at runtime |
 
 ## How to coordinate
 
