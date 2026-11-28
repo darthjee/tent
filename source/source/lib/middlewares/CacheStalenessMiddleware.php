@@ -38,17 +38,26 @@ use Tent\Utils\FileUtils;
  *
  * While a refresh is scheduled or running, a sentinel file holding the time it was written sits
  * next to the cache entry's meta file, and further stale hits of that entry do not schedule
- * another one. The sentinel is removed when the refresh finishes.
+ * another one. The sentinel is removed when the refresh finishes, if it still holds the time
+ * that refresh wrote: a sentinel taken over by a later refresh is left to its new owner. One
+ * which cannot be read, or which the refresh failed to write, is left in place too.
  *
  * A refresh whose process dies (fatal error, killed worker, container restart, ...) leaves its
  * sentinel behind. Hence a sentinel older than `sentinelTtlSeconds` (or `sentinel_ttl_seconds`)
- * is considered abandoned: the next stale hit of the entry overwrites it, schedules the refresh
- * and logs a warning. The TTL defaults to 60 seconds, twice the 30 seconds total timeout of the
- * refresh HTTP client, and does not depend on `maxAgeSeconds`. A value `<= 0` disables the
- * expiry: the sentinel then debounces until it is removed.
+ * is expired, whether its refresh crashed or is only slower than the TTL: the next stale hit of
+ * the entry overwrites it, schedules the refresh and logs a warning. The TTL defaults to 60
+ * seconds, twice the 30 seconds total timeout of the refresh HTTP client, and does not depend on
+ * `maxAgeSeconds`. A value `<= 0` disables the expiry: the sentinel then debounces until it is
+ * removed.
+ *
+ * A slow refresh outliving the TTL causes at most one redundant refresh per TTL period: when it
+ * finishes, it leaves the sentinel of its successor in place and logs a warning.
  *
  * The sentinel is a best-effort debounce, not a lock: concurrent stale hits, or a refresh
- * outliving the TTL, may result in more than one refresh of the same entry.
+ * outliving the TTL, may result in more than one refresh of the same entry. The ownership of a
+ * sentinel is checked before, not atomically with, its removal, and is told by a time in
+ * seconds: a backwards clock step between two writes can still let a refresh remove the
+ * sentinel of its successor.
  *
  * ## Non-blocking caveat
  *
