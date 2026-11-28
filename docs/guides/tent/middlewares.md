@@ -153,6 +153,8 @@ Configuration::buildRule([
 
 > **Behaviour change:** abandoned refresh sentinels are now taken over after 60s (logged at `warn`); set `sentinel_ttl_seconds: 0` to restore the previous never-expire behaviour.
 
+> **Behaviour change:** the `warn` line logged on a takeover was [reworded](#when-a-refresh-happens) (its `[stale] - ` prefix and its fields are unchanged); update anything matching its exact text.
+
 Use the same `evictOn` list on both `FileCacheMiddleware` and `CacheStalenessMiddleware` for a given `location`, so the read/write policy and the refresh policy stay consistent.
 
 ### When a refresh happens
@@ -160,14 +162,22 @@ Use the same `evictOn` list on both `FileCacheMiddleware` and `CacheStalenessMid
 - The check runs in the response phase (`processResponse()`) and only acts on responses `FileCacheMiddleware` served from cache. A cache miss, an entry evicted on read, a request flagged with [`skipCache()`](./cache-configuration.md#bypass-cache-from-a-middleware) or a response set by any other middleware (custom ones included) never triggers a refresh.
 - The response being sent is never modified.
 - Every middleware of the handler runs in the response phase, so it also works when listed before `FileCacheMiddleware` or in `prependMiddlewares`. Listing it after, with the same `location`, is recommended for readability.
-- While a refresh is in flight, a sentinel file (`<meta-file>.refreshing`) keeps other stale hits on the same entry from starting another one (best effort). It holds the time it was written and is removed when the refresh finishes.
-- A sentinel older than [`sentinelTtlSeconds`](#options) is considered abandoned: the next stale hit on its entry takes it over (overwrites it and refreshes the entry). Its age is counted from the time it holds, or from its modification time when it holds no valid one. A `warn` line is logged:
+- While a refresh is in flight, a sentinel file (`<meta-file>.refreshing`) keeps other stale hits on the same entry from starting another one (best effort). It holds the time it was written. When a refresh finishes, the sentinel is removed only if it still holds the time written by that refresh: one taken over by a later refresh is left to its new owner, and one which cannot be read, or which the refresh failed to write, is left in place too.
+- A sentinel older than [`sentinelTtlSeconds`](#options) is expired: its refresh may have crashed, or just be slower than the TTL. The next stale hit on its entry takes it over (overwrites it and refreshes the entry). Its age is counted from the time it holds, or from its modification time when it holds no valid one. A `warn` line is logged:
 
   ```text
-  [stale] - abandoned refresh sentinel taken over — uri: <request path>, age: <seconds>, sentinelTtlSeconds: <ttl>
+  [stale] - refresh sentinel expired (refresh crashed or slower than TTL), taking over — uri: <request path>, age: <seconds>, sentinelTtlSeconds: <ttl>
   ```
 
-- The sentinel is not a lock: simultaneous stale hits (two takeovers included), or a slow refresh outliving the TTL, can cause a duplicate refresh. A refresh which was taken over also removes the sentinel of its successor when it finishes (see [#333](https://github.com/darthjee/tent/issues/333)).
+- A refresh which finds, when it finishes, that its sentinel was taken over leaves it in place and logs a `warn` line:
+
+  ```text
+  [stale] - refresh outlived its sentinel, which was taken over; leaving it in place — uri: <request path>, elapsed: <seconds>, sentinelTtlSeconds: <ttl>
+  ```
+
+  It means [`sentinelTtlSeconds`](#options) is lower than the real duration of a refresh: raise it above the logged `elapsed`.
+
+- The sentinel is not a lock: simultaneous stale hits (two takeovers included), or a slow refresh outliving the TTL, can cause a duplicate refresh. Apart from simultaneous hits, a slow refresh causes at most one redundant refresh per TTL period.
 - `FileCacheMiddleware` never writes a response back into the entry it was served from, so an entry evicted by a refresh stays evicted.
 
 ### Failed refreshes

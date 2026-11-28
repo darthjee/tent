@@ -276,6 +276,27 @@ class CacheStalenessMiddlewareBuildTest extends TestCase
         $this->assertSame($expectedRefreshes, $this->refreshesScheduledWithSentinel($middleware, $sentinelAge));
     }
 
+    public function testBuildDatesTheSentinelWithTheRealTime()
+    {
+        $middleware = CacheStalenessMiddleware::build(
+            $this->attributes(['location' => $this->cacheDir])
+        );
+        [$cache, $response] = $this->serveStaleHit();
+        $sentinel = $cache->metaFilePath() . CacheStalenessMiddleware::REFRESH_SENTINEL_SUFFIX;
+        $written = null;
+        $this->replaceScheduler($middleware, function () use ($sentinel, &$written) {
+            $written = file_get_contents($sentinel);
+        });
+        $before = time();
+
+        $middleware->processResponse($response);
+
+        $this->assertNotNull($written);
+        $this->assertTrue(ctype_digit($written));
+        $this->assertGreaterThanOrEqual($before, (int) $written);
+        $this->assertLessThanOrEqual(time(), (int) $written);
+    }
+
     /**
      * Serves a stale cache hit whose entry has a sentinel of the given age, counting the
      * refreshes scheduled. They are recorded only, never run.
@@ -283,12 +304,38 @@ class CacheStalenessMiddlewareBuildTest extends TestCase
     private function refreshesScheduledWithSentinel(CacheStalenessMiddleware $middleware, int $sentinelAge): int
     {
         $scheduled = 0;
-        $scheduler = (new \ReflectionClass($middleware))->getProperty('scheduler');
-        $scheduler->setAccessible(true);
-        $scheduler->setValue($middleware, function () use (&$scheduled) {
+        $this->replaceScheduler($middleware, function () use (&$scheduled) {
             $scheduled++;
         });
 
+        [$cache, $response] = $this->serveStaleHit();
+        file_put_contents(
+            $cache->metaFilePath() . CacheStalenessMiddleware::REFRESH_SENTINEL_SUFFIX,
+            (string) (time() - $sentinelAge)
+        );
+
+        $middleware->processResponse($response);
+
+        return $scheduled;
+    }
+
+    /**
+     * Replaces the scheduler of a built middleware, as `build()` does not expose it.
+     */
+    private function replaceScheduler(CacheStalenessMiddleware $middleware, callable $scheduler): void
+    {
+        $property = (new \ReflectionClass($middleware))->getProperty('scheduler');
+        $property->setAccessible(true);
+        $property->setValue($middleware, $scheduler);
+    }
+
+    /**
+     * Stores a stale cache entry and marks its response as served from it.
+     *
+     * @return array The cache entry and the served response.
+     */
+    private function serveStaleHit(): array
+    {
         $request = new ProcessingRequest(['requestPath' => '/users', 'requestMethod' => 'GET']);
         $response = new Response(['body' => 'stale body', 'httpCode' => 200, 'headers' => [], 'request' => $request]);
         $cache = new FileCache($request, new FolderLocation($this->cacheDir));
@@ -297,16 +344,11 @@ class CacheStalenessMiddlewareBuildTest extends TestCase
         $meta = json_decode(file_get_contents($cache->metaFilePath()), true);
         $meta['timestamp'] = time() - 1000;
         file_put_contents($cache->metaFilePath(), json_encode($meta));
-        file_put_contents(
-            $cache->metaFilePath() . CacheStalenessMiddleware::REFRESH_SENTINEL_SUFFIX,
-            (string) (time() - $sentinelAge)
-        );
 
         $request->setResponse($response);
         $request->setCacheHit(new CacheHit($cache, new ExcludedHeaderFilter([])));
-        $middleware->processResponse($response);
 
-        return $scheduled;
+        return [$cache, $response];
     }
 
     private function attributes(array $extra = []): array

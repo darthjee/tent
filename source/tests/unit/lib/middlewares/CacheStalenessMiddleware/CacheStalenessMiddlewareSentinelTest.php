@@ -23,6 +23,12 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
 {
     private const TTL = 300;
     private const OVERFLOWING_TIMESTAMP = '99999999999999999999999999';
+    private const OUTLIVED_MESSAGE = '[stale] - refresh outlived its sentinel, which was taken over; ' .
+        'leaving it in place — uri: /users, elapsed: 70, sentinelTtlSeconds: 60';
+    private const NOT_WRITTEN_MESSAGE = '[stale] - refresh sentinel could not be written, ' .
+        'leaving any sentinel in place — uri: /users';
+    private const REMOVED_MESSAGE = '[stale] - refresh sentinel already removed — uri: /users';
+    private const UNREADABLE_MESSAGE = '[stale] - refresh sentinel unreadable, leaving it in place — uri: /users';
 
     private string $testDir;
     private string $outsideFile;
@@ -51,6 +57,16 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
      * @var resource|null Handle keeping both ends of a FIFO open.
      */
     private $fifoHandle = null;
+
+    /**
+     * @var integer Time returned by the clock of {@see buildDeferringMiddleware()}.
+     */
+    private int $now = 1000;
+
+    /**
+     * @var array Refreshes queued by the scheduler of {@see buildDeferringMiddleware()}.
+     */
+    private array $tasks = [];
 
     protected function setUp(): void
     {
@@ -243,6 +259,33 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         $this->assertDirectoryExists($this->sentinel);
     }
 
+    public function testRefreshWhoseSentinelCouldNotBeWrittenRemovesNothing()
+    {
+        mkdir($this->sentinel);
+        touch($this->sentinel, time() - 3600);
+        $logger = new CapturingLoggerInstance();
+        Logger::setInstance($logger);
+        $middleware = $this->buildMiddleware(self::TTL);
+
+        $this->assertNull($this->invokePrivate($middleware, 'writeSentinel', $this->sentinel));
+
+        $middleware->processResponse($this->request->response());
+
+        $this->assertSame(1, $this->refreshes);
+        $this->assertDirectoryExists($this->sentinel);
+        $this->assertContains(self::NOT_WRITTEN_MESSAGE, $this->messagesAt($logger, 'debug'));
+        // The only warning is the one of the takeover.
+        $this->assertCount(1, $this->messagesAt($logger, 'warn'));
+    }
+
+    public function testWritingTheSentinelReturnsTheWrittenTimestamp()
+    {
+        $middleware = $this->buildMiddleware(clock: $this->fixedClock(1400));
+
+        $this->assertSame(1400, $this->invokePrivate($middleware, 'writeSentinel', $this->sentinel));
+        $this->assertStringEqualsFile($this->sentinel, '1400');
+    }
+
     public function testFifoSentinelIsNeverRead()
     {
         if (!function_exists('posix_mkfifo')) {
@@ -258,9 +301,195 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         touch($this->fifo, time());
         symlink($this->fifo, $this->sentinel);
 
-        $this->buildMiddleware(self::TTL)->processResponse($this->request->response());
+        $middleware = $this->buildMiddleware(self::TTL);
+        $middleware->processResponse($this->request->response());
 
         $this->assertSame([], $this->scheduled);
+
+        // Neither is it read when releasing: the refresh owning 1000 would then remove it.
+        $logger = new CapturingLoggerInstance();
+        Logger::setInstance($logger);
+        $this->invokePrivate($middleware, 'releaseSentinel', $this->sentinel, 1000, '/users', time());
+
+        $this->assertTrue(is_link($this->sentinel));
+        $this->assertSame([['debug', self::UNREADABLE_MESSAGE]], $logger->lines);
+    }
+
+    public function testSlowRefreshKeepsTheSentinelOfTheRefreshWhichTookItOver()
+    {
+        $middleware = $this->buildDeferringMiddleware(60);
+        $this->serveStaleHit($middleware);
+        $this->now = 1061;
+        $this->serveStaleHit($middleware);
+        $this->assertCount(2, $this->tasks);
+        $this->assertStringEqualsFile($this->sentinel, '1061');
+
+        $this->now = 1070;
+        $logger = new CapturingLoggerInstance();
+        Logger::setInstance($logger);
+        ($this->tasks[0])();
+
+        $this->assertStringEqualsFile($this->sentinel, '1061');
+        $this->assertSame([self::OUTLIVED_MESSAGE], $this->messagesAt($logger, 'warn'));
+
+        $this->serveStaleHit($middleware);
+
+        $this->assertCount(2, $this->tasks);
+
+        ($this->tasks[1])();
+
+        $this->assertFileDoesNotExist($this->sentinel);
+    }
+
+    public function testRefreshRemovesItsOwnSentinelSilently()
+    {
+        $middleware = $this->buildDeferringMiddleware(60);
+        $this->serveStaleHit($middleware);
+        $this->assertStringEqualsFile($this->sentinel, '1000');
+
+        $this->now = 1030;
+        $logger = new CapturingLoggerInstance();
+        Logger::setInstance($logger);
+        ($this->tasks[0])();
+
+        $this->assertFileDoesNotExist($this->sentinel);
+        $this->assertSame([], $this->messagesAt($logger, 'warn'));
+        $this->assertSame([], preg_grep('/^\[stale\]/', array_column($logger->lines, 1)));
+    }
+
+    public function testRefreshRemovesItsOwnSentinelWhenItNeverExpires()
+    {
+        $middleware = $this->buildDeferringMiddleware(0);
+        $this->serveStaleHit($middleware);
+        $this->now = 90000;
+        $this->serveStaleHit($middleware);
+        $this->assertCount(1, $this->tasks);
+
+        ($this->tasks[0])();
+
+        $this->assertFileDoesNotExist($this->sentinel);
+    }
+
+    public function releaseProvider(): array
+    {
+        // Sentinel content (null: no sentinel), token, content left behind and logged lines.
+        return [
+            'owned' => ['1000', 1000, null, []],
+            'taken over' => ['1061', 1000, '1061', [['warn', self::OUTLIVED_MESSAGE]]],
+            'missing' => [null, 1000, null, [['debug', self::REMOVED_MESSAGE]]],
+            'non-numeric content' => ['garbage', 1000, 'garbage', [['debug', self::UNREADABLE_MESSAGE]]],
+            'empty content' => ['', 1000, '', [['debug', self::UNREADABLE_MESSAGE]]],
+            'never written' => ['1000', null, '1000', [['debug', self::NOT_WRITTEN_MESSAGE]]],
+            'never written, missing' => [null, null, null, [['debug', self::NOT_WRITTEN_MESSAGE]]],
+        ];
+    }
+
+    /**
+     * @dataProvider releaseProvider
+     */
+    public function testReleaseOnlyRemovesAnOwnedSentinel(
+        ?string $content,
+        ?int $token,
+        ?string $left,
+        array $expectedLines
+    ) {
+        if ($content !== null) {
+            file_put_contents($this->sentinel, $content);
+        }
+
+        $logger = new CapturingLoggerInstance();
+        Logger::setInstance($logger);
+        $middleware = $this->buildMiddleware(60, $this->fixedClock(1070));
+
+        $this->invokePrivate($middleware, 'releaseSentinel', $this->sentinel, $token, '/users', 1000);
+
+        if ($left === null) {
+            $this->assertFileDoesNotExist($this->sentinel);
+        } else {
+            $this->assertStringEqualsFile($this->sentinel, $left);
+        }
+
+        $this->assertSame($expectedLines, $logger->lines);
+    }
+
+    public function testReleaseKeepsADirectorySentinel()
+    {
+        mkdir($this->sentinel);
+        $logger = new CapturingLoggerInstance();
+        Logger::setInstance($logger);
+
+        $this->invokePrivate($this->buildMiddleware(), 'releaseSentinel', $this->sentinel, 1000, '/users', 1000);
+
+        $this->assertDirectoryExists($this->sentinel);
+        $this->assertSame([['debug', self::UNREADABLE_MESSAGE]], $logger->lines);
+    }
+
+    public function testFailedUpstreamRequestRemovesItsOwnSentinel()
+    {
+        $middleware = $this->buildDeferringMiddleware(60, $this->failingHttpClient());
+        $this->serveStaleHit($middleware);
+
+        ($this->tasks[0])();
+
+        $this->assertFileDoesNotExist($this->sentinel);
+    }
+
+    public function testFailedUpstreamRequestKeepsTheSentinelWhichTookItOver()
+    {
+        $middleware = $this->buildDeferringMiddleware(60, $this->failingHttpClient());
+        $this->serveStaleHit($middleware);
+        $this->now = 1061;
+        $this->serveStaleHit($middleware);
+
+        ($this->tasks[0])();
+
+        $this->assertStringEqualsFile($this->sentinel, '1061');
+    }
+
+    public function thrownRefreshProvider(): array
+    {
+        // Whether another refresh takes the sentinel over, and the content left behind.
+        return [
+            'owned' => [false, null],
+            'taken over' => [true, '1061'],
+        ];
+    }
+
+    /**
+     * @dataProvider thrownRefreshProvider
+     */
+    public function testSentinelIsReleasedWhenTheRefresherThrows(bool $takenOver, ?string $left)
+    {
+        $middleware = $this->buildDeferringMiddleware(60);
+        $this->serveStaleHit($middleware);
+
+        if ($takenOver) {
+            $this->now = 1061;
+            $this->serveStaleHit($middleware);
+        }
+
+        // The refresher catches upstream failures, but not those of its first log line.
+        Logger::setInstance(new class extends LoggerInstance {
+            public function log(string $message, string $level): void
+            {
+                if (str_starts_with($message, '[refresh] - starting')) {
+                    throw new \RuntimeException('refresher failure');
+                }
+            }
+        });
+
+        try {
+            ($this->tasks[0])();
+            $this->fail('The failure of the refresher should have been propagated');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('refresher failure', $exception->getMessage());
+        }
+
+        if ($left === null) {
+            $this->assertFileDoesNotExist($this->sentinel);
+        } else {
+            $this->assertStringEqualsFile($this->sentinel, $left);
+        }
     }
 
     public function freshnessProvider(): array
@@ -305,8 +534,8 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         $warnings = $this->messagesAt($logger, 'warn');
         $this->assertCount(1, $warnings);
         $this->assertMatchesRegularExpression(
-            '#^\[stale\] - abandoned refresh sentinel taken over — uri: /users, ' .
-            'age: 36\d\d, sentinelTtlSeconds: 300$#',
+            '#^\[stale\] - refresh sentinel expired \(refresh crashed or slower than TTL\), ' .
+            'taking over — uri: /users, age: 36\d\d, sentinelTtlSeconds: 300$#',
             $warnings[0]
         );
     }
@@ -324,6 +553,58 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
             $this->messagesAt($logger, 'debug')
         );
         $this->assertSame([], $this->messagesAt($logger, 'warn'));
+    }
+
+    public function entryAgeProvider(): array
+    {
+        // Current time and number of refreshes, for an entry stored at 1000 with a max age of 300.
+        return [
+            'age equal to the max age' => [1300, 0],
+            'age over the max age' => [1400, 1],
+        ];
+    }
+
+    /**
+     * @dataProvider entryAgeProvider
+     */
+    public function testEntryAgeIsComputedAgainstTheClock(int $now, int $expectedRefreshes)
+    {
+        $this->setEntryTimestamp(1000);
+
+        $this->buildMiddleware(clock: $this->fixedClock($now))->processResponse($this->request->response());
+
+        $this->assertCount($expectedRefreshes, $this->scheduled);
+    }
+
+    public function testSentinelHoldsTheTimeOfTheClock()
+    {
+        $this->setEntryTimestamp(1000);
+
+        $this->buildMiddleware(clock: $this->fixedClock(1400))->processResponse($this->request->response());
+
+        $this->assertSame(['1400'], $this->scheduledContents);
+    }
+
+    public function testSentinelAgeEqualToTheTtlByTheClockDebounces()
+    {
+        $this->setEntryTimestamp(100);
+        file_put_contents($this->sentinel, '1000');
+
+        $this->buildMiddleware(60, $this->fixedClock(1060))->processResponse($this->request->response());
+
+        $this->assertSame([], $this->scheduled);
+        $this->assertStringEqualsFile($this->sentinel, '1000');
+    }
+
+    public function testSentinelAgeOverTheTtlByTheClockIsTakenOver()
+    {
+        $this->setEntryTimestamp(100);
+        file_put_contents($this->sentinel, '1000');
+
+        $this->buildMiddleware(60, $this->fixedClock(1061))->processResponse($this->request->response());
+
+        $this->assertSame(['1061'], $this->scheduledContents);
+        $this->assertSame(1, $this->refreshes);
     }
 
     private function sentinelState(): array
@@ -382,28 +663,88 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         return $method->invoke($middleware, ...$arguments);
     }
 
-    private function buildMiddleware(?int $sentinelTtlSeconds = null): CacheStalenessMiddleware
-    {
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->method('request')
-            ->willReturnCallback(function () {
-                $this->refreshes++;
+    private function buildMiddleware(
+        ?int $sentinelTtlSeconds = null,
+        ?callable $clock = null,
+        ?callable $scheduler = null,
+        ?HttpClientInterface $httpClient = null
+    ): CacheStalenessMiddleware {
+        if ($httpClient === null) {
+            $httpClient = $this->createMock(HttpClientInterface::class);
+            $httpClient->method('request')
+                ->willReturnCallback(function () {
+                    $this->refreshes++;
 
-                return ['body' => 'fresh body', 'httpCode' => 200, 'headers' => []];
-            });
+                    return ['body' => 'fresh body', 'httpCode' => 200, 'headers' => []];
+                });
+        }
 
         return new CacheStalenessMiddleware(
             $this->location,
             300,
             'http://api:80',
             $httpClient,
-            function (callable $task) {
+            $scheduler ?? function (callable $task) {
                 $this->scheduled[] = $this->sentinelState();
                 $this->scheduledContents[] = is_file($this->sentinel) ? file_get_contents($this->sentinel) : null;
                 $task();
             },
-            sentinelTtlSeconds: $sentinelTtlSeconds
+            sentinelTtlSeconds: $sentinelTtlSeconds,
+            clock: $clock
         );
+    }
+
+    /**
+     * Builds a middleware whose clock returns `$this->now`, and whose refreshes are queued in
+     * `$this->tasks` instead of being run.
+     */
+    private function buildDeferringMiddleware(
+        int $sentinelTtlSeconds,
+        ?HttpClientInterface $httpClient = null
+    ): CacheStalenessMiddleware {
+        return $this->buildMiddleware(
+            $sentinelTtlSeconds,
+            fn (): int => $this->now,
+            function (callable $task) {
+                $this->tasks[] = $task;
+            },
+            $httpClient
+        );
+    }
+
+    private function failingHttpClient(): HttpClientInterface
+    {
+        $httpClient = $this->createMock(HttpClientInterface::class);
+        $httpClient->method('request')
+            ->willThrowException(new \RuntimeException('upstream failure'));
+
+        return $httpClient;
+    }
+
+    /**
+     * Serves a cache hit of the entry, which is stale for the clock of
+     * {@see buildDeferringMiddleware()} even after a refresh has re-dated it.
+     */
+    private function serveStaleHit(CacheStalenessMiddleware $middleware): void
+    {
+        $this->setEntryTimestamp(100);
+        $middleware->processResponse($this->request->response());
+    }
+
+    private function fixedClock(int $now): callable
+    {
+        return fn (): int => $now;
+    }
+
+    /**
+     * Rewrites the timestamp of the served cache entry.
+     */
+    private function setEntryTimestamp(int $timestamp): void
+    {
+        $metaFile = $this->request->cacheHit()->cache()->metaFilePath();
+        $meta = json_decode(file_get_contents($metaFile), true);
+        $meta['timestamp'] = $timestamp;
+        file_put_contents($metaFile, json_encode($meta));
     }
 
     private function buildStaleRequest(): ProcessingRequest

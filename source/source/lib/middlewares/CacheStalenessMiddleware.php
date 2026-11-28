@@ -38,17 +38,26 @@ use Tent\Utils\FileUtils;
  *
  * While a refresh is scheduled or running, a sentinel file holding the time it was written sits
  * next to the cache entry's meta file, and further stale hits of that entry do not schedule
- * another one. The sentinel is removed when the refresh finishes.
+ * another one. The sentinel is removed when the refresh finishes, if it still holds the time
+ * that refresh wrote: a sentinel taken over by a later refresh is left to its new owner. One
+ * which cannot be read, or which the refresh failed to write, is left in place too.
  *
  * A refresh whose process dies (fatal error, killed worker, container restart, ...) leaves its
  * sentinel behind. Hence a sentinel older than `sentinelTtlSeconds` (or `sentinel_ttl_seconds`)
- * is considered abandoned: the next stale hit of the entry overwrites it, schedules the refresh
- * and logs a warning. The TTL defaults to 60 seconds, twice the 30 seconds total timeout of the
- * refresh HTTP client, and does not depend on `maxAgeSeconds`. A value `<= 0` disables the
- * expiry: the sentinel then debounces until it is removed.
+ * is expired, whether its refresh crashed or is only slower than the TTL: the next stale hit of
+ * the entry overwrites it, schedules the refresh and logs a warning. The TTL defaults to 60
+ * seconds, twice the 30 seconds total timeout of the refresh HTTP client, and does not depend on
+ * `maxAgeSeconds`. A value `<= 0` disables the expiry: the sentinel then debounces until it is
+ * removed.
+ *
+ * A slow refresh outliving the TTL causes at most one redundant refresh per TTL period: when it
+ * finishes, it leaves the sentinel of its successor in place and logs a warning.
  *
  * The sentinel is a best-effort debounce, not a lock: concurrent stale hits, or a refresh
- * outliving the TTL, may result in more than one refresh of the same entry.
+ * outliving the TTL, may result in more than one refresh of the same entry. The ownership of a
+ * sentinel is checked before, not atomically with, its removal, and is told by a time in
+ * seconds: a backwards clock step between two writes can still let a refresh remove the
+ * sentinel of its successor.
  *
  * ## Non-blocking caveat
  *
@@ -172,6 +181,12 @@ class CacheStalenessMiddleware extends Middleware
     private int $sentinelTtlSeconds;
 
     /**
+     * @var callable Returns the current Unix timestamp, used both to date a sentinel and to
+     *               compute ages.
+     */
+    private $clock;
+
+    /**
      * @param FolderLocation           $location                  Base folder location for caching,
      *                                                            the same as the one of
      *                                                            `FileCacheMiddleware`. The entry
@@ -202,6 +217,9 @@ class CacheStalenessMiddleware extends Middleware
      *                                                            twice the 30s total cURL timeout
      *                                                            of the refresh client. A value
      *                                                            `<= 0` means it never expires.
+     * @param callable|null            $clock                     Optional override for the current
+     *                                                            time. Returns an integer Unix
+     *                                                            timestamp. Defaults to `time()`.
      * @throws \InvalidArgumentException If $evictOn has invalid entries.
      */
     public function __construct(
@@ -215,7 +233,8 @@ class CacheStalenessMiddleware extends Middleware
         ?array $allowedHeaders = null,
         string $mode = 'deny',
         ?array $evictOn = null,
-        ?int $sentinelTtlSeconds = null
+        ?int $sentinelTtlSeconds = null,
+        ?callable $clock = null
     ) {
         $this->maxAgeSeconds = $maxAgeSeconds;
         $this->host = $host;
@@ -223,6 +242,7 @@ class CacheStalenessMiddleware extends Middleware
         $this->scheduler = $scheduler ?? self::defaultScheduler(...);
         $this->evictionPolicy = EvictionPolicy::build($evictOn);
         $this->sentinelTtlSeconds = $sentinelTtlSeconds ?? self::DEFAULT_SENTINEL_TTL_SECONDS;
+        $this->clock = $clock ?? time(...);
     }
 
     /**
@@ -316,7 +336,7 @@ class CacheStalenessMiddleware extends Middleware
             return;
         }
 
-        $age = time() - $timestamp;
+        $age = $this->now() - $timestamp;
 
         if ($age <= $this->maxAgeSeconds) {
             return;
@@ -347,9 +367,9 @@ class CacheStalenessMiddleware extends Middleware
             return;
         }
 
-        $this->writeSentinel($sentinel);
+        $token = $this->writeSentinel($sentinel);
 
-        $this->scheduleRefresh($request, $hit, $sentinel);
+        $this->scheduleRefresh($request, $hit, $sentinel, $token);
     }
 
     /**
@@ -367,7 +387,7 @@ class CacheStalenessMiddleware extends Middleware
         }
 
         // A TTL <= 0 never expires, so the sentinel is not even read.
-        $age = $this->sentinelTtlSeconds <= 0 ? null : $this->sentinelAge($sentinel, time());
+        $age = $this->sentinelTtlSeconds <= 0 ? null : $this->sentinelAge($sentinel, $this->now());
 
         if ($this->isFresh($age)) {
             Logger::debug('[stale] - refresh already in progress, skipping — uri: ' . $request->requestPath());
@@ -375,8 +395,8 @@ class CacheStalenessMiddleware extends Middleware
         }
 
         Logger::warn(
-            '[stale] - abandoned refresh sentinel taken over — uri: ' . $request->requestPath() .
-            ', age: ' . $age . ', sentinelTtlSeconds: ' . $this->sentinelTtlSeconds
+            '[stale] - refresh sentinel expired (refresh crashed or slower than TTL), taking over — uri: ' .
+            $request->requestPath() . ', age: ' . $age . ', sentinelTtlSeconds: ' . $this->sentinelTtlSeconds
         );
 
         return false;
@@ -396,15 +416,21 @@ class CacheStalenessMiddleware extends Middleware
 
     /**
      * Builds a `BackgroundRefresher` for the given request/cache hit pair and hands it to the
-     * scheduler, removing the debounce sentinel once the refresh finishes.
+     * scheduler, releasing the debounce sentinel once the refresh finishes, even by throwing.
      *
      * @param ProcessingRequest $request  The request which was served from cache.
      * @param CacheHit          $hit      The stale cache hit to refresh.
      * @param string            $sentinel The debounce sentinel file path.
+     * @param integer|null      $token    The timestamp written in the sentinel for this
+     *                                    refresh, or null when it could not be written.
      * @return void
      */
-    private function scheduleRefresh(ProcessingRequest $request, CacheHit $hit, string $sentinel): void
-    {
+    private function scheduleRefresh(
+        ProcessingRequest $request,
+        CacheHit $hit,
+        string $sentinel,
+        ?int $token
+    ): void {
         $refresher = new BackgroundRefresher(
             $request,
             $hit->cache(),
@@ -414,13 +440,61 @@ class CacheStalenessMiddleware extends Middleware
             $this->evictionPolicy
         );
 
-        ($this->scheduler)(function () use ($refresher, $sentinel) {
+        $uri = $request->requestPath();
+        $startedAt = $this->now();
+
+        ($this->scheduler)(function () use ($refresher, $sentinel, $token, $uri, $startedAt) {
             try {
                 $refresher->run();
             } finally {
-                self::removeSentinel($sentinel);
+                $this->releaseSentinel($sentinel, $token, $uri, $startedAt);
             }
         });
+    }
+
+    /**
+     * Removes the sentinel at the end of a refresh, only when it still holds the timestamp
+     * written for that refresh: any other sentinel belongs to another run, or cannot be told
+     * apart from one, and is left in place.
+     *
+     * A warning is logged when the sentinel holds another timestamp, and a debug line when it
+     * is left in place, or missing, for any other reason.
+     *
+     * @param string       $sentinel  The debounce sentinel file path.
+     * @param integer|null $token     The timestamp written for this refresh, or null when the
+     *                                sentinel could not be written.
+     * @param string       $uri       The request path which was refreshed (used for logging).
+     * @param integer      $startedAt The Unix time the refresh was scheduled at.
+     * @return void
+     */
+    private function releaseSentinel(string $sentinel, ?int $token, string $uri, int $startedAt): void
+    {
+        if ($token === null) {
+            Logger::debug(
+                '[stale] - refresh sentinel could not be written, leaving any sentinel in place — uri: ' . $uri
+            );
+            return;
+        }
+
+        $stored = $this->storedTimestamp($sentinel);
+
+        if ($stored === $token) {
+            self::removeSentinel($sentinel);
+            return;
+        }
+
+        if ($stored !== null) {
+            Logger::warn(
+                '[stale] - refresh outlived its sentinel, which was taken over; leaving it in place — uri: ' .
+                $uri . ', elapsed: ' . ($this->now() - $startedAt) .
+                ', sentinelTtlSeconds: ' . $this->sentinelTtlSeconds
+            );
+            return;
+        }
+
+        $state = file_exists($sentinel) ? 'unreadable, leaving it in place' : 'already removed';
+
+        Logger::debug('[stale] - refresh sentinel ' . $state . ' — uri: ' . $uri);
     }
 
     /**
@@ -537,11 +611,24 @@ class CacheStalenessMiddleware extends Middleware
      * cache entry, so it is neither created nor checked here.
      *
      * @param string $sentinel The sentinel file path.
-     * @return void
+     * @return integer|null The written timestamp, which identifies the refresh owning the
+     *                      sentinel, or null when the sentinel could not be written.
      */
-    private function writeSentinel(string $sentinel): void
+    private function writeSentinel(string $sentinel): ?int
     {
-        FileUtils::writeAtomically($sentinel, (string) time());
+        $now = $this->now();
+
+        return FileUtils::writeAtomically($sentinel, (string) $now) ? $now : null;
+    }
+
+    /**
+     * Returns the current time, as given by the clock.
+     *
+     * @return integer The current Unix timestamp.
+     */
+    private function now(): int
+    {
+        return ($this->clock)();
     }
 
     /**
