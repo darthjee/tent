@@ -2,7 +2,8 @@
         ci-push-digest-tent ci-check-digest-tent ci-merge-tent ci-verify-tent \
         ci-push-digest-tent-test ci-check-digest-tent-test ci-merge-tent-test \
         ci-verify-tent-test \
-        ci-push-digest-base ci-check-digest-base ci-merge-base ci-verify-base
+        ci-push-digest-base ci-check-digest-base ci-merge-base ci-verify-base \
+        harness ci-harness
 
 PROJECT?=tent
 DOCKER_ID_USER?=darthjee
@@ -87,3 +88,13 @@ ci-merge-base:
 
 ci-verify-base:
 	./scripts/build_docker_image.sh verify dev_tent-base $(ARCH) $(BASE_VERSION)
+
+# End-to-end harness against the production image. "harness" builds the local
+# verify tag first (Apple-silicon hosts pass ARCH=arm64); "ci-harness" expects
+# darthjee/tent:$(VERSION)-verify-$(ARCH) to exist already.
+harness:
+	$(MAKE) ci-verify-tent VERSION=$(VERSION) ARCH=$(ARCH)
+	$(MAKE) ci-harness VERSION=$(VERSION) ARCH=$(ARCH)
+
+ci-harness:
+	TENT_HARNESS_VERSION=$(VERSION) TENT_HARNESS_ARCH=$(ARCH) ./harness/run.sh
