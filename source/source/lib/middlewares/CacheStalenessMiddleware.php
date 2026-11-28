@@ -386,8 +386,8 @@ class CacheStalenessMiddleware extends Middleware
         }
 
         Logger::warn(
-            '[stale] - abandoned refresh sentinel taken over — uri: ' . $request->requestPath() .
-            ', age: ' . $age . ', sentinelTtlSeconds: ' . $this->sentinelTtlSeconds
+            '[stale] - refresh sentinel expired (refresh crashed or slower than TTL), taking over — uri: ' .
+            $request->requestPath() . ', age: ' . $age . ', sentinelTtlSeconds: ' . $this->sentinelTtlSeconds
         );
 
         return false;

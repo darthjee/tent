@@ -534,8 +534,8 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         $warnings = $this->messagesAt($logger, 'warn');
         $this->assertCount(1, $warnings);
         $this->assertMatchesRegularExpression(
-            '#^\[stale\] - abandoned refresh sentinel taken over — uri: /users, ' .
-            'age: 36\d\d, sentinelTtlSeconds: 300$#',
+            '#^\[stale\] - refresh sentinel expired \(refresh crashed or slower than TTL\), ' .
+            'taking over — uri: /users, age: 36\d\d, sentinelTtlSeconds: 300$#',
             $warnings[0]
         );
     }
