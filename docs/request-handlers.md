@@ -12,6 +12,7 @@ This guide explains the available `RequestHandler` types in Tent, when to use ea
 - [StaticFileHandler (`static`)](#staticfilehandler-static)
 - [Using `class` Instead of `type`](#using-class-instead-of-type)
 - [Middleware Order](#middleware-order)
+- [Output](#output)
 - [MissingRequestHandler (404 Fallback)](#missingrequesthandler-404-fallback)
 
 ---
@@ -471,6 +472,27 @@ With `default_proxy`, there is an extra detail:
 So rule-level middlewares run **after** the built-in default middlewares.
 
 `prependMiddlewares` entries are inserted *before* the internal default middlewares (step 1), while `middlewares` entries are still appended after them (step 2) — so the full order is: `prependMiddlewares` → internal defaults → `middlewares`.
+
+---
+
+## Output
+
+A custom handler must send every byte through the `Response` it returns. Tent sends that response once, after the handler and the middlewares have run.
+
+```php
+return new Response([
+    'body' => 'Hello',
+    'httpCode' => 200,
+    'headers' => ['Content-Type: text/plain']
+]);
+```
+
+- Anything printed directly (`echo`, `var_dump()`, PHP warnings shown by `display_errors`, or a byte order mark or blank line before `<?php` in a configuration or extension file) is discarded, unless `TENT_OUTPUT_GUARD=off`.
+- To find the culprit, set `TENT_OUTPUT_GUARD=log`: it logs how many bytes were dropped and an excerpt, which may contain sensitive data.
+- Calling `header()` directly, or writing or streaming straight to the output (`readfile()`, `php://output`, `flush()`), is unsupported.
+- Do not end the request with `exit` or `die`: the client receives an empty body.
+
+See [Stray output](guides/tent/reference.md#stray-output) in the reference.
 
 ---
 
