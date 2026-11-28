@@ -347,7 +347,7 @@ check_access_log() (
 )
 
 # PHP log-level contract for the tent image: the conf raising mod_php to info
-# is enabled and loads before the access-log conf (which includes tent.d, so a
+# is enabled and loads before the overrides conf (which includes tent.d, so a
 # drop-in there can still override the level), and the production ini is
 # world-readable. Runs without set -e so every failure is collected and
 # reported together.
@@ -355,7 +355,7 @@ read -r -d '' CHECK_PHP_LOG_LEVEL_SH <<'SH' || true
 failures=()
 conf_dir=/etc/apache2/conf-enabled
 level_conf=00-tent-0-php-log-level.conf
-access_conf=00-tent-access-log.conf
+overrides_conf=zz-tent-1-overrides.conf
 ini=/usr/local/etc/php/conf.d/tent.ini
 
 if [ -f "$conf_dir/$level_conf" ]; then
@@ -366,9 +366,9 @@ else
 fi
 
 # C locale order is the order Apache includes the files in.
-order="$(LC_ALL=C ls "$conf_dir/" | grep -xF -e "$level_conf" -e "$access_conf" | tr '\n' ' ')"
-[ "$order" = "$level_conf $access_conf " ] \
-  || failures+=("$conf_dir: expected $level_conf before $access_conf, got: ${order:-neither}")
+order="$(LC_ALL=C ls "$conf_dir/" | grep -xF -e "$level_conf" -e "$overrides_conf" | tr '\n' ' ')"
+[ "$order" = "$level_conf $overrides_conf " ] \
+  || failures+=("$conf_dir: expected $level_conf before $overrides_conf, got: ${order:-neither}")
 
 mode="$(stat -c %a "$ini" 2>/dev/null)"
 [ "$mode" = "644" ] || failures+=("$ini: expected mode 644, got ${mode:-missing}")
