@@ -226,13 +226,14 @@ contains_warning() {
   [[ "$(status_of "$1")" == 200 ]] && grep -a -q -F -e "$STRAY_WARNING" "$1.body"
 }
 
-# wait_ready <service> <predicate>
-# Polls <service>/status/204 until <predicate> accepts the response.
+# wait_ready <service> <predicate> [hostname]
+# Polls /status/204 on <hostname> (default: <service>) until <predicate> accepts
+# the response.
 wait_ready() {
-  local service="$1" predicate="$2" out="$TMP/ready" deadline
+  local service="$1" predicate="$2" host="${3:-$1}" out="$TMP/ready" deadline
   deadline=$((SECONDS + READY_TIMEOUT))
 
-  until fetch "http://${3:-$service}/status/204" "$out" && "$predicate" "$out"; do
+  until fetch "http://${host}/status/204" "$out" && "$predicate" "$out"; do
     if ((SECONDS >= deadline)); then
       {
         echo
