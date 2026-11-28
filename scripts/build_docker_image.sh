@@ -34,8 +34,9 @@ image_config() {
   EXTRA_BUILD_CONTEXT=""
   # Per-image check extras (empty unless set in the image's branch below):
   # extensions/composer for dev_tent-base; deploy tooling, Apache access log,
-  # PHP log level and PHP diagnostics handling for tent; the expected
-  # display_errors setting (off in production, on in the dev and test images).
+  # PHP log level, PHP diagnostics handling and server identity (no runtime
+  # versions advertised) for tent; the expected display_errors setting (off in
+  # production, on in the dev and test images).
   CHECK_EXTENSIONS=""
   CHECK_COMPOSER=""
   CHECK_DEPLOY=""
@@ -43,6 +44,7 @@ image_config() {
   CHECK_DISPLAY_ERRORS=""
   CHECK_PHP_LOG_LEVEL=""
   CHECK_PHP_DIAGNOSTICS=""
+  CHECK_SERVER_IDENTITY=""
 
   case "$image" in
     tent)
@@ -58,6 +60,7 @@ image_config() {
       CHECK_DISPLAY_ERRORS=off
       CHECK_PHP_LOG_LEVEL=true
       CHECK_PHP_DIAGNOSTICS=true
+      CHECK_SERVER_IDENTITY=true
       ;;
     tent-test)
       DOCKERFILE="dockerfiles/tent-test/Dockerfile"
@@ -119,6 +122,8 @@ arch_config() {
 # between the images: production must hide and log PHP diagnostics, while the
 # dev and test images deliberately keep showing them. The CLI reads the same
 # conf.d as mod_php.
+# CHECK_SERVER_IDENTITY (set for the production image only) requires expose_php
+# off; nothing is asserted about expose_php on the other images.
 read -r -d '' CHECK_PHP <<'PHP' || true
 $failures = [];
 
@@ -177,6 +182,10 @@ if ($displayErrors === 'off') {
     }
 } elseif ($displayErrors !== '') {
     $failures[] = "unknown EXPECTED_DISPLAY_ERRORS: $displayErrors";
+}
+
+if (getenv('CHECK_SERVER_IDENTITY') && !$isOff('expose_php')) {
+    $failures[] = 'ini expose_php: expected off, got ' . $got('expose_php');
 }
 
 $expectedMachine = getenv('EXPECTED_MACHINE');
@@ -533,6 +542,7 @@ check_image() {
     -e "EXPECTED_MACHINE=${EXPECTED_MACHINE}" \
     -e "EXPECTED_EXTENSIONS=${CHECK_EXTENSIONS}" \
     -e "EXPECTED_DISPLAY_ERRORS=${CHECK_DISPLAY_ERRORS}" \
+    -e "CHECK_SERVER_IDENTITY=${CHECK_SERVER_IDENTITY}" \
     --entrypoint php \
     "$ref" \
     -r "$CHECK_PHP"
