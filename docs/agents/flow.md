@@ -25,9 +25,10 @@ HTTP Request
 
 ### 2. Bootstrap (`index.php`)
 
+- Requires `OutputGuard` and starts it, so that nothing printed before the response is sent reaches the client (see `TENT_OUTPUT_GUARD` in [architecture.md](architecture.md#key-components))
 - Includes `loader.php` (registers all classes via `require_once`)
 - Loads user-defined rules from `docker_volumes/configuration/`
-- Instantiates `RequestProcessor` and calls `process()`
+- Calls `RequestProcessor::handleRequest()`
 
 ### 3. Rule matching (`RequestProcessor`)
 
@@ -60,7 +61,7 @@ Each middleware's `processResponse(Response)` is called in forward order. A midd
 
 ### 7. HTTP response
 
-The final `Response` object is serialised and sent to the client.
+`index.php` calls `OutputGuard::discard()` to drop any stray output, then the final `Response` object is serialised and sent to the client by `ResponseSender`.
 
 ---
 

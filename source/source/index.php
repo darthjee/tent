@@ -2,20 +2,22 @@
 
 use Tent\Models\Request;
 use Tent\Models\Response;
+use Tent\Service\OutputGuard;
 use Tent\Service\RequestProcessor;
 use Tent\Service\ResponseSender;
 
-require_once __DIR__ . '/loader.php';
+// Loaded and started first: nothing may reach the client before the headers.
+require_once __DIR__ . '/lib/service/OutputGuard.php';
 
-$configFile = __DIR__ . '/configuration/configure.php';
-if (file_exists($configFile)) {
-    require_once $configFile;
-}
+$guard = OutputGuard::fromEnvironment();
+$guard->start();
+
+require_once __DIR__ . '/loader.php';
 
 /**
  * Sends the HTTP response to the client.
  *
- * @param Tent\Models\Response $response The response to send.
+ * @param Response $response The response to send.
  * @return void
  */
 function send_response(Response $response)
@@ -23,7 +25,17 @@ function send_response(Response $response)
     (new ResponseSender())->send($response);
 }
 
-$request = new Request();
-$response = RequestProcessor::handleRequest($request);
+try {
+    $configFile = __DIR__ . '/configuration/configure.php';
+    if (file_exists($configFile)) {
+        require_once $configFile;
+    }
 
-send_response($response);
+    $request = new Request();
+    $response = RequestProcessor::handleRequest($request);
+
+    $guard->discard();
+    send_response($response);
+} finally {
+    $guard->discard();
+}

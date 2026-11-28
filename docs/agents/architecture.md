@@ -10,7 +10,9 @@ source/
     lib/
       Configuration.php     ← Static rule registry
       service/
+        OutputGuard.php     ← Drops stray output before the response is sent
         RequestProcessor.php
+        ResponseSender.php  ← Only emitter of status, headers and body
       models/
         Rule.php
         ProcessingRequest.php
@@ -52,6 +54,31 @@ docker_volumes/
 ---
 
 ## Key Components
+
+### Entry-point lifecycle (`source/source/index.php`)
+
+The order of the entry point is part of the response contract:
+
+1. `require_once` of `lib/service/OutputGuard.php`, then `OutputGuard::fromEnvironment()` and `start()`, before anything else can print.
+2. `require_once` of `loader.php`.
+3. In a `try` block: `configuration/configure.php` (when present), `RequestProcessor::handleRequest()`, `OutputGuard::discard()` and `send_response()` (`ResponseSender::send()`).
+4. In `finally`: `discard()` again, a no-op once it has run, so that an exception does not leave the buffer open.
+
+### `OutputGuard` (`source/source/lib/service/OutputGuard.php`)
+
+Keeps stray output (a `echo`, a displayed warning, a byte order mark) from reaching the SAPI before the status and headers. `start()` records the current buffer level and opens its own buffer, whose callback counts the bytes, keeps a 200-byte excerpt and returns an empty string, so memory stays bounded. `discard()` unwinds the buffers down to the recorded level, never touching the ones below it. The guard never touches the `Response`, the status or the headers, and does not depend on any ini directive. As it is required before `loader.php`, the file must have no load-time dependency.
+
+`TENT_OUTPUT_GUARD` selects the mode:
+
+| Value | Behaviour |
+|-------|-----------|
+| `discard` | Default (also for unset or empty values): stray output is dropped silently |
+| `log` | Dropped; `Logger` writes the byte count at `warn` and an escaped excerpt (possibly sensitive) at `debug`, or a `warn` line if user code closed the guard's buffer early |
+| `off` | No buffer is opened. Set by the `tent_app` dev container, so that warnings stay visible |
+
+Any other value behaves as `discard` and logs a `warn` line on every request. Handlers or middlewares writing or streaming straight to the output are unsupported.
+
+Fatal errors are only partly covered. With `display_errors = Off` the client gets a 500 with an empty body. With `display_errors = On` stray output is still dropped and the status is 200 ([#340](https://github.com/darthjee/tent/issues/340)), but PHP's own error text may follow: an uncaught throwable runs `finally`, closing the buffer before PHP prints, and on out of memory the buffer is already gone at shutdown. Fatal errors which skip `finally` with the buffer still open have their text dropped by the shutdown-time callback.
 
 ### `Configuration` (`source/source/lib/Configuration.php`)
 
@@ -163,6 +190,8 @@ Internal helpers: `CacheFilePath` (cache key generation), `ContentType` (MIME ma
 
 `LOG_LEVEL` accepted values (ascending precedence): `debug`, `info`, `warn`, `error`. Default: `debug` (log everything).
 
+`LOG_LEVEL` also filters the lines written by `OutputGuard` (see `TENT_OUTPUT_GUARD` under [Key Components](#key-components)); it never changes whether stray output is discarded.
+
 #### Debug log messages
 
 When `LOG_LEVEL=debug`, Tent emits `Logger::debug()` calls with a standardized `[status] - reason` format.
@@ -189,7 +218,7 @@ See the [Tent reference guide](../guides/tent/reference.md) for the consumer-fac
 
 #### PHP error output
 
-`ResponseSender` emits status and headers only after the whole pipeline has run, so a PHP diagnostic printed during a request would corrupt the response: body prefixed, headers dropped, status forced to 200. The published `darthjee/tent` image therefore logs diagnostics instead of displaying them:
+`ResponseSender` emits status and headers only after the whole pipeline has run, so a PHP diagnostic printed during a request would corrupt the response: body prefixed, headers dropped, status forced to 200. `OutputGuard` prevents this in code; as a second layer, the published `darthjee/tent` image logs diagnostics instead of displaying them:
 
 - `/usr/local/etc/php/conf.d/tent.ini` (source: `dockerfiles/tent/php/tent.ini`) sets `display_errors = Off`, `log_errors = On` and the upload limits. `error_log` is left unset, so under mod_php engine diagnostics go to the Apache error log, which is linked to stderr. That is the same stream as the PHP `Logger`'s `error_log()` output.
 - `/etc/apache2/conf-enabled/00-tent-0-php-log-level.conf` (source: `dockerfiles/tent/apache/00-tent-0-php-log-level.conf`) sets `LogLevel warn php:info`. Without it, deprecations are dropped. The file name must sort before `00-tent-access-log.conf`, which includes `tent.d`, so that a drop-in there can still override the level.
@@ -207,7 +236,7 @@ Consumers override PHP settings with a `/usr/local/etc/php/conf.d/zz-<name>.ini`
 
 **Development and production differ on purpose.** `dev_tent-base`, `dev_tent` and `tent-test` do not use these settings and keep `display_errors` on, for local debugging and PHPUnit output. `scripts/build_docker_image.sh` checks both sides when it verifies `tent`, `tent-test` and `dev_tent-base`; for `tent` it also checks the log-level file and runs a request which raises a warning and a deprecation.
 
-**Not covered:** output which is not a PHP diagnostic (a stray `echo`, a byte order mark) still reaches the client before the headers ([#335](https://github.com/darthjee/tent/issues/335)), and source-tarball deployments use their own PHP configuration.
+**Beyond the image:** these settings cover only PHP diagnostics in the published image. Other stray output (a stray `echo`, a byte order mark), and source-tarball deployments, which use their own PHP configuration, are covered by [`OutputGuard`](#outputguard-sourcesourcelibserviceoutputguardphp).
 
 See [PHP error output](../guides/tent/reference.md#php-error-output) in the reference guide for the consumer-facing documentation.
 
