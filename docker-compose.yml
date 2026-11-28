@@ -50,6 +50,7 @@ services:
       - 0.0.0.0:8080:80
     environment:
       - PHP_ENV=development
+      - TENT_OUTPUT_GUARD=off
     command: apache2-foreground
     links:
       - tent_httpbin:httpbin
