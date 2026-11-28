@@ -234,7 +234,7 @@ See the [Tent reference guide](../guides/tent/reference.md) for the consumer-fac
 
 Consumers override PHP settings with a `/usr/local/etc/php/conf.d/zz-<name>.ini` file (mounting over `tent.ini` replaces the whole production configuration) and the log level with a `*.conf` file in `/etc/apache2/tent.d/`.
 
-**Development and production differ on purpose.** `dev_tent-base`, `dev_tent` and `tent-test` do not use these settings and keep `display_errors` on, for local debugging and PHPUnit output. `scripts/build_docker_image.sh` checks both sides when it verifies `tent`, `tent-test` and `dev_tent-base`; for `tent` it also checks the log-level file and runs a request which raises a warning and a deprecation.
+**Development and production differ on purpose.** `dev_tent-base`, `dev_tent` and `tent-test` do not use these settings and keep `display_errors` on, for local debugging and PHPUnit output. `scripts/build_docker_image.sh` checks both sides when it verifies `tent`, `tent-test` and `dev_tent-base`; for `tent` it also checks the log-level file and runs a request which raises a warning and a deprecation. The [end-to-end harness](dev-app.md#end-to-end-harness-production-image) relies on this divergence: its `dev_tent-base` services run with `display_errors` on deliberately, as the negative control and to show `OutputGuard` working on its own.
 
 **Beyond the image:** these settings cover only PHP diagnostics in the published image. Other stray output (a stray `echo`, a byte order mark), and source-tarball deployments, which use their own PHP configuration, are covered by [`OutputGuard`](#outputguard-sourcesourcelibserviceoutputguardphp).
 

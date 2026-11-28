@@ -260,6 +260,18 @@ jobs:
       - run:
           name: Docker build (no push) and check
           command: make ci-verify-<< parameters.target >> ARCH=<< parameters.arch >>
+      # Runs against the verify tag the step above just loaded, so it must stay
+      # in this job. No docker_login: branch builds need no Hub secrets.
+      - when:
+          condition:
+            and:
+              - equal: [tent, << parameters.target >>]
+              - equal: [amd64, << parameters.arch >>]
+          steps:
+            - run:
+                name: End-to-end harness
+                command: make ci-harness ARCH=<< parameters.arch >>
+                no_output_timeout: 10m
 
   update-description:
     executor: scripts

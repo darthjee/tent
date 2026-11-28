@@ -1,3 +1,29 @@
+# Pinned by digest; shared by tent_httpbin and harness_httpbin (amd64 only).
+x-httpbin-image: &httpbin_image kennethreitz/httpbin@sha256:599fe5e5073102dbb0ee3dbb65f049dab44fa9fc251f6835c9990f8fb196a72b
+
+# Production tent image under test: the local tag built by "make ci-verify-tent".
+# The "unset" fallback never exists, so only "make ci-harness" can run it.
+x-harness-prod: &harness_prod
+  image: darthjee/tent:${TENT_HARNESS_VERSION:-unset}-verify-${TENT_HARNESS_ARCH:-unset}
+  pull_policy: never
+  profiles: [harness]
+  depends_on: [harness_httpbin]
+  links:
+    - harness_httpbin:httpbin
+  volumes:
+    - ./harness/configuration:/var/www/html/configuration/
+
+# Dev base image (display_errors on) running the working tree's source.
+x-harness-dev: &harness_dev
+  image: darthjee/dev_tent-base:0.1.0
+  profiles: [harness]
+  depends_on: [harness_httpbin]
+  links:
+    - harness_httpbin:httpbin
+  volumes:
+    - ./source:/home/app/app
+    - ./harness/configuration:/home/app/app/source/configuration/
+
 services:
   api_dev_mysql:
     image: mysql:9.3.0
@@ -100,7 +126,58 @@ services:
 
   tent_httpbin:
     env_file: .env
-    image: kennethreitz/httpbin
+    image: *httpbin_image
     container_name: tent_httpbin
     ports:
       - 0.0.0.0:3060:80
+
+  ###################
+  # Harness (profile: harness), see harness/run.sh
+
+  harness_httpbin:
+    image: *httpbin_image
+    profiles: [harness]
+
+  tent_harness:
+    <<: *harness_prod
+    environment:
+      LOG_LEVEL: error
+      TENT_HARNESS_EMIT: "warning,echo"
+
+  tent_harness_log:
+    <<: *harness_prod
+    environment:
+      LOG_LEVEL: debug
+      TENT_OUTPUT_GUARD: "log"
+      TENT_HARNESS_EMIT: "warning,echo"
+
+  tent_harness_off:
+    <<: *harness_prod
+    environment:
+      LOG_LEVEL: error
+      TENT_OUTPUT_GUARD: "off"
+      TENT_HARNESS_EMIT: "warning,echo"
+
+  tent_harness_dev_off:
+    <<: *harness_dev
+    environment:
+      LOG_LEVEL: error
+      TENT_OUTPUT_GUARD: "off"
+      TENT_HARNESS_EMIT: "warning,echo"
+
+  tent_harness_dev_guard:
+    <<: *harness_dev
+    environment:
+      LOG_LEVEL: error
+      TENT_HARNESS_EMIT: "warning,echo"
+
+  harness_client:
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    profiles: [harness]
+    links:
+      - harness_httpbin:httpbin
+      - tent_harness:tent_harness
+      - tent_harness_log:tent_harness_log
+      - tent_harness_off:tent_harness_off
+      - tent_harness_dev_off:tent_harness_dev_off
+      - tent_harness_dev_guard:tent_harness_dev_guard

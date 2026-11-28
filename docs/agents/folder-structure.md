@@ -9,6 +9,7 @@
 | `dockerfiles/` | Dockerfiles for all container images used by the project and CI. |
 | `docker_volumes/` | Directories mounted as Docker volumes at runtime (cache, DB data, uploads, etc.). |
 | `docs/` | Developer and agent documentation. |
+| `harness/` | End-to-end harness running the production image as a black box. |
 | `scripts/` | Shell scripts for building, releasing, and bumping versions. |
 | `docker-compose.yml` | Defines all services (Tent, dev API, frontend, HTTPBin, phpMyAdmin). |
 | `Makefile` | Convenience targets: `make build`, `make dev`, etc. |
@@ -53,3 +54,12 @@
 | `photos/` | Uploaded photos for the dev application. |
 | `vendor/` | Composer vendor directory (shared between host and container). |
 | `node_modules/` | npm packages (shared between host and container). |
+
+## `harness/`
+
+Owned by the `harness` agent. It is test code only and stays outside every image build context (`source/`, `dockerfiles/tent/`). See [End-to-end harness](dev-app.md#end-to-end-harness-production-image).
+
+| Subdirectory / File | Description |
+|--------------------|-------------|
+| `run.sh` | Orchestrator: brings the harness services up, sends the requests, asserts, and tears down. |
+| `configuration/` | Tent configuration and stray-output middleware mounted into the harness services. |

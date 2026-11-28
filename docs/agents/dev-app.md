@@ -166,6 +166,60 @@ Run:
 docker compose run --rm frontend_dev npm test
 ```
 
+### End-to-end harness (production image)
+
+`harness/` runs the production `darthjee/tent` image as a black box and proxies real requests through it, while a test middleware emits a PHP warning and a stray `echo`. It proves that both stray-output defences work at runtime, each one on its own: L1, the image's `display_errors = Off`, and L2, [`OutputGuard`](architecture.md#outputguard-sourcesourcelibserviceoutputguardphp). The full rationale is in [issue #334](https://github.com/darthjee/tent/issues/334).
+
+| Service | Image (L1) | `TENT_OUTPUT_GUARD` (L2) | Expected response |
+|---------|------------|--------------------------|-------------------|
+| `tent_harness` | production | unset (`discard`) | Body, status and headers identical to upstream; no `OutputGuard` log line. |
+| `tent_harness_log` | production | `log` | Identical to upstream; one `warn` byte-count line and one escaped `debug` excerpt line per request. |
+| `tent_harness_off` | production | `off` | The `echo` followed by the upstream body, status 200, upstream `Content-Type` and `Set-Cookie` lost; no warning in the body. |
+| `tent_harness_dev_off` | `dev_tent-base` (`display_errors` on) | `off` | Warning and `echo` in the body, `/status/404` answered as 200 (negative control). |
+| `tent_harness_dev_guard` | `dev_tent-base` | unset (`discard`) | Identical to upstream. |
+
+On the production services the warning must also reach stderr (once per request) and never stdout.
+
+Run it:
+
+```bash
+make harness ARCH=<host arch>      # builds the verify tag, then runs the harness (amd64 or arm64)
+make ci-verify-tent ARCH=<arch>    # or build once...
+make ci-harness ARCH=<arch>        # ...and run against that tag as often as needed
+```
+
+It needs only Docker with Compose v2. It publishes no port, runs in a Compose project of its own (`tent-harness-<pid>`) which it removes on exit, and never touches the developer's stack. `TENT_HARNESS_READY_TIMEOUT` (seconds, default 60) bounds each readiness poll.
+
+The `dev_tent-base` services mount the checked-out `source/`: they prove the ini divergence and the guard's independence from it, not the contents of a dev image. Their tag is written in `docker-compose.yml`, so a `BASE_VERSION` bump must update it too.
+
+#### Reading a failure
+
+Each check prints `PASS <service> <path> <check>`. The harness stops at the first failure, with a non-zero exit code, and prints the `FAIL` line, the difference found, the received headers and body, and the failing container's stderr.
+
+`harness configuration not loaded or service not ready: <service>` means a readiness poll timed out. The following lines say whether the service never answered or answered something its mode does not allow. The latter is also how a regressed defence shows on `tent_harness_off` and the guarded services, since their readiness expectation depends on both layers.
+
+#### Header comparison
+
+Every upstream header must arrive with the same values in the same order, except `Date`, `Server`, `Connection`, `Keep-Alive`, `Transfer-Encoding` and `X-Powered-By`. One rewrite is expected: PHP appends `;charset=UTF-8` to a `text/*` `Content-Type` which declares no charset (`/robots.txt`), whatever the stray output.
+
+#### Mutation checks
+
+A harness which cannot fail proves nothing. After changing the assertions or the services, check that each regression below makes it exit non-zero. Each one is a temporary, uncommitted Compose override, added through `COMPOSE_FILE`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:/path/to/mutation.yml make ci-harness ARCH=<arch>
+```
+
+| Mutation (override) | Expected failure |
+|---------------------|------------------|
+| L1: mount a world-readable ini with `display_errors = On` on `tent_harness_off`, at `/usr/local/etc/php/conf.d/zz-display-errors.ini` | `tent_harness_off` readiness: the warning is in the body. |
+| L2: `TENT_OUTPUT_GUARD: "off"` on `tent_harness_dev_guard` | `tent_harness_dev_guard` readiness: it answers 200 instead of 204. |
+| `TENT_HARNESS_EMIT: ""` on `tent_harness_dev_off` | `tent_harness_dev_off` readiness: no warning in the body. |
+| `TENT_HARNESS_EMIT: "warning"` on `tent_harness_dev_off` | Assertion `body contains 'tent smoke echo'`. |
+| `TENT_OUTPUT_GUARD: "discard"` on `tent_harness_log` | Assertion on the missing `OutputGuard` `warn` line. |
+
+`make ci-harness VERSION=0.0.0` must fail with the "run `make ci-verify-tent` first" message, without pulling anything.
+
 ---
 
 ## CI (CircleCI)
@@ -181,6 +235,8 @@ The dev application has four dedicated CI jobs, all running in parallel with the
 
 The `build-and-release` job (Docker image push) only runs after **all** test and check jobs pass.
 
+On branches, the `verify-tent-linux` job (amd64) has an extra "End-to-end harness" step, which runs the [end-to-end harness](#end-to-end-harness-production-image) against the image the job has just built. It does not gate the tag release.
+
 ---
 
 ## Docker Compose services
@@ -191,6 +247,8 @@ The `build-and-release` job (Docker image push) only runs after **all** test and
 | `frontend_dev` | 8030 | `darthjee/node:0.2.1` | Vite dev server; mounts `dev/frontend/`. |
 | `api_dev_mysql` | — | `mysql:9.3.0` | Database for the dev API. Data persisted in `docker_volumes/mysql_data/`. |
 | `api_dev_phpmyadmin` | 8050 | `phpmyadmin/phpmyadmin` | Web UI for inspecting the MySQL database. |
+
+The `harness_httpbin`, `tent_harness*` and `harness_client` services belong to the `harness` profile: a bare `docker compose up` neither starts nor lists them. See the [end-to-end harness](#end-to-end-harness-production-image). `tent_httpbin` and `harness_httpbin` share one `kennethreitz/httpbin` image, pinned by digest.
 
 ### Dependency chain
 
