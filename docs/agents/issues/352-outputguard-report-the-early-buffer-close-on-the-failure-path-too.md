@@ -89,3 +89,5 @@ If PHP does call the handler with `FINAL` when wiping the buffers, fall back to 
 
 - Operators learn that stray output may have reached the client on failed requests too, instead of only seeing `headers already sent, response left as is`.
 - The guard observes the unwind instead of inferring it, so the out of memory exemption needs no error message parsing and `stream-oom` is reported.
+
+Arcanum version: 2.4.0
