@@ -750,8 +750,13 @@ not_multi_arch_error() {
 # The default "docker" buildx driver can't push by digest, so make sure the
 # current builder uses the docker-container driver.
 ensure_builder() {
-  local driver
-  driver="$(docker buildx inspect 2>/dev/null | awk -F': *' '/^Driver:/ {print $2; exit}')"
+  local info driver
+  # Read the whole output before parsing it: piping into a reader that exits
+  # early can break the pipe while buildx is still writing, which makes docker
+  # exit 255 and (pipefail) silently kills this script. A failed inspect leaves
+  # the driver empty, so tent-builder is used and docker reports its own errors.
+  info="$(docker buildx inspect 2>/dev/null || true)"
+  driver="$(awk -F': *' '/^Driver:/ {print $2; exit}' <<<"$info")"
 
   if [[ "$driver" == "docker-container" ]]; then
     return 0
