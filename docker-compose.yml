@@ -154,7 +154,7 @@ services:
   tent_harness_off:
     <<: *harness_prod
     environment:
-      LOG_LEVEL: error
+      LOG_LEVEL: warn
       TENT_OUTPUT_GUARD: "off"
       TENT_HARNESS_EMIT: "warning,echo"
 
