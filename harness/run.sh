@@ -7,6 +7,10 @@
 # dropped status and headers are logged, naming where the output started, and
 # that the guarded production services log no such warning.
 #
+# It then fails requests on purpose (GET /__harness/fail/<trigger>): behind the
+# guard, each one must be answered with the clean server error response and be
+# logged without leaking; with the guard off, PHP's raw behaviour is preserved.
+#
 # Before any service starts, it also proves that the image under test ships no
 # harness code, and reads the body of the server error response from it (and from
 # the working tree, for the dev services).
@@ -57,6 +61,11 @@ REQUEST_PATHS=(
   '/response-headers?Set-Cookie=a%3D1&Set-Cookie=b%3D2'
 )
 
+# Each trigger of SmokeOutputMiddleware, requested as ${FAIL_PATH_PREFIX}<trigger>
+# on every service whose TENT_HARNESS_FAIL (docker-compose.yml) allows it.
+FAIL_PATH_PREFIX='/__harness/fail/'
+FAILURE_TRIGGERS=(exception error fatal oom swallow exit)
+
 # Headers that legitimately differ between the upstream and the proxy. Every
 # other upstream header must reach the client with the same values, in order.
 IGNORED_HEADERS='date|server|connection|keep-alive|transfer-encoding|x-powered-by'
@@ -73,8 +82,23 @@ GUARD_DEBUG_LINE='[DEBUG] OutputGuard stray output excerpt: tent smoke echo\\n'
 SENDER_WARN_TEXT='ResponseSender headers already sent (output started at '
 SENDER_WARN_ORIGIN='SmokeOutputMiddleware.php:'
 
+# SmokeOutputMiddleware::MARKER.
+MARKER='tent-harness-marker-5e1f'
+GUARD_ERROR_PREFIX='[ERROR] OutputGuard'
+# Patterns of the whole error line: the type and the location are no contract.
+GUARD_FAILED_PATTERN='\[ERROR] OutputGuard request failed: [^ ]+ in [^ ]+:[0-9]+; answered 500$'
+GUARD_ENDED_PATTERN='\[ERROR] OutputGuard request ended before the response was sent; answered 500$'
+GUARD_MESSAGE_LINE='[DEBUG] OutputGuard failure message:'
+# A request ending early leaves the stray echo and the marker, one line each.
+GUARD_ENDED_BYTES=$((${#STRAY_ECHO} + 1 + ${#MARKER} + 1))
+GUARD_ENDED_WARN_LINE="[WARN] OutputGuard discarded ${GUARD_ENDED_BYTES} bytes of stray output before the response was sent"
+GUARD_ENDED_DEBUG_LINE="${GUARD_DEBUG_LINE}${MARKER}\\\\n"
+PHP_FATAL_LINE='PHP Fatal error'
+
 READY_TIMEOUT="${TENT_HARNESS_READY_TIMEOUT:-60}"
 LOG_TIMEOUT=10
+# Backstop of a failure request: a limit which does not apply fails the run fast.
+FAILURE_MAX_TIME=10
 CR=$'\r'
 
 TMP="$(mktemp -d)"
@@ -136,16 +160,17 @@ stdout_log() {
   docker logs "$(container_id "$1")" 2>/dev/null
 }
 
-# fetch <url> <out_prefix>
+# fetch <url> <out_prefix> [max_time]
 # Requests <url> through harness_client, writing <out_prefix>.headers (status
 # line included) and <out_prefix>.body, both byte exact. Fails when there is no
-# HTTP response; curl's and Compose's messages go to <out_prefix>.err.
+# HTTP response within <max_time> seconds (default: 30); curl's and Compose's
+# messages go to <out_prefix>.err.
 fetch() {
-  local url="$1" out="$2" offset
+  local url="$1" out="$2" max_time="${3:-30}" offset
 
   rm -f "$out.raw" "$out.headers" "$out.body"
   "${COMPOSE[@]}" run --rm --no-deps -T harness_client \
-    curl -sS -i --max-time 30 "$url" </dev/null >"$out.raw" 2>"$out.err" || return 1
+    curl -sS -i --max-time "$max_time" "$url" </dev/null >"$out.raw" 2>"$out.err" || return 1
 
   # Byte offset of the empty line closing the header block.
   offset="$(LC_ALL=C grep -a -b -m 1 "^${CR}\$" "$out.raw" | cut -d: -f1)" || return 1
@@ -454,9 +479,10 @@ expect_warning_not_on_stdout() {
   pass "warning absent from stdout"
 }
 
+# request_service [max_time]
 request_service() {
   RESPONSE="$TMP/response"
-  fetch "http://${SERVICE}${REQUEST_PATH}" "$RESPONSE" ||
+  fetch "http://${SERVICE}${REQUEST_PATH}" "$RESPONSE" "${1:-}" ||
     fail "request answered" "$(cat "$RESPONSE.err")"
 }
 
@@ -540,6 +566,219 @@ check_service() {
   esac
 }
 
+# --- Failure assertions ------------------------------------------------------
+
+# raises_php_error <trigger>: PHP records a fatal error for it. The other
+# triggers only end the request early.
+raises_php_error() {
+  case "$1" in
+    exception | error | fatal | oom) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# leak_token <trigger>: the text which gives that failure away.
+leak_token() {
+  case "$1" in
+    error) printf '%s\n' 'Harness\DoesNotExist' ;;
+    fatal) printf '%s\n' 'Maximum execution time' ;;
+    oom) printf '%s\n' 'Allowed memory size' ;;
+    *) printf '%s\n' "$MARKER" ;;
+  esac
+}
+
+# log_token <trigger>: the leak token as searched in a log. Apache escapes the
+# backslash of a class name, so its namespace is left out.
+log_token() {
+  local token
+  token="$(leak_token "$1")"
+  printf '%s\n' "${token##*\\}"
+}
+
+# expect_body_lacks <check> <text>...
+expect_body_lacks() {
+  local check="$1" text
+  shift
+
+  for text in "$@"; do
+    ! grep -a -q -F -e "$text" "${RESPONSE}.body" ||
+      fail "$check" "'${text}' found in the body"
+  done
+
+  pass "$check"
+}
+
+# expect_header <check> <normalised header line>
+# The response carries that header once, with exactly that value.
+expect_header() {
+  local check="$1" expected="$2" actual
+  actual="$(normalise_headers "$RESPONSE" | grep "^${expected%%:*}: ")" || true
+  [[ "$actual" == "$expected" ]] || fail "$check" "expected '${expected}', got '${actual}'"
+  pass "$check"
+}
+
+# expect_no_upstream_headers <fixture> <content_type_line>
+# Nothing but the headers of the server error response: no cookie, CORS header,
+# type or length of an upstream response, nor anything else left queued.
+expect_no_upstream_headers() {
+  local fixture="$1" content_type="$2" check="upstream headers absent" size extra
+
+  size="$(($(wc -c <"$fixture")))"
+  extra="$(normalise_headers "$RESPONSE" |
+    grep -v -x -F -e "$content_type" -e 'cache-control: no-store' -e "content-length: ${size}")" || true
+  [[ -z "$extra" ]] || fail "$check" "unexpected headers:"$'\n'"${extra}"
+
+  pass "$check"
+}
+
+# The guard's answer to a failed request: the server error response, carrying
+# nothing of the failure.
+check_clean_failure() {
+  local trigger="$1" fixture="$SERVER_ERROR_BODY" content_type
+
+  [[ "$SERVICE" != tent_harness_dev_* ]] || fixture="$SERVER_ERROR_DEV_BODY"
+  content_type="$(echo 'content-type: text/plain' | with_php_default_charset)"
+
+  expect_status 500
+  # Absences first: they name what leaked, where the fixture comparison only
+  # shows that the bytes differ.
+  expect_body_lacks "no marker in body" "$MARKER"
+  expect_body_lacks "no leak token in body" "$(leak_token "$trigger")"
+  expect_body_lacks "no PHP diagnostic in body" 'Fatal error' 'Uncaught' 'Stack trace'
+  expect_body_lacks "no absolute path in body" '/var/www' '/home/app'
+  expect_body "$fixture" "body is the server error fixture"
+  expect_header "Content-Type: text/plain" "$content_type"
+  expect_header "Cache-Control: no-store" 'cache-control: no-store'
+  expect_no_upstream_headers "$fixture" "$content_type"
+}
+
+# Guard off: the negative controls. Only containment is asserted, the rest of the
+# response belongs to PHP.
+check_raw_failure() {
+  local trigger="$1"
+
+  expect_body_contains "$STRAY_ECHO"
+
+  case "$SERVICE" in
+    tent_harness_off)
+      # display_errors off keeps the failure out of the body: PHP's log line is
+      # what shows that the trigger fired, instead of the request being proxied.
+      expect_new_stderr_line "$MARKER"
+      ;;
+    tent_harness_dev_off)
+      expect_body_contains "$(leak_token "$trigger")"
+      if raises_php_error "$trigger"; then
+        expect_body_contains 'Fatal error'
+      fi
+      ;;
+  esac
+}
+
+# expect_guard_error_line <pattern> <check>
+# The request logged exactly one error line of the guard, matching <pattern>.
+expect_guard_error_line() {
+  local pattern="$1" check="$2" line
+
+  expect_new_stderr_line "$GUARD_ERROR_PREFIX"
+  line="$(grep -a -F -e "$GUARD_ERROR_PREFIX" "$TMP/stderr.after" | tail -n 1)" || true
+  [[ "$line" =~ $pattern ]] || fail "$check" "got: ${line}"
+  pass "$check"
+}
+
+# expect_stderr_lines_lack <check> <line_filter> <text>...
+# No stderr line containing <line_filter> carries any <text>. Reads the
+# stderr.after left by expect_new_stderr_line.
+expect_stderr_lines_lack() {
+  local check="$1" filter="$2" text
+  shift 2
+
+  # Not a pipe: under pipefail, an early match could pass for no match.
+  grep -a -F -e "$filter" "$TMP/stderr.after" >"$TMP/stderr.filtered" || true
+  for text in "$@"; do
+    ! grep -a -q -F -e "$text" "$TMP/stderr.filtered" ||
+      fail "$check" "'${text}' found in: $(grep -a -F -e "$text" "$TMP/stderr.filtered" | tail -n 1)"
+  done
+
+  pass "$check"
+}
+
+# None of the lines stderr gained since stderr.before carries the marker. Reads
+# the stderr.after left by expect_new_stderr_line.
+expect_no_new_stderr_marker() {
+  local check="no marker on new stderr lines"
+
+  tail -n "+$(($(wc -l <"$TMP/stderr.before") + 1))" "$TMP/stderr.after" >"$TMP/stderr.new"
+  ! grep -a -q -F -e "$MARKER" "$TMP/stderr.new" ||
+    fail "$check" "got: $(grep -a -F -e "$MARKER" "$TMP/stderr.new")"
+  pass "$check"
+}
+
+# The latest failure message of the guard must be the one of this failure.
+# Reads the stderr.after left by expect_new_stderr_line.
+expect_failure_message() {
+  local token="$1" check="guard failure message carries '$1'" line
+
+  line="$(grep -a -F -e "$GUARD_MESSAGE_LINE" "$TMP/stderr.after" | tail -n 1)" || true
+  [[ "$line" == *"$GUARD_MESSAGE_LINE"*"$token"* ]] || fail "$check" "got: ${line}"
+  pass "$check"
+}
+
+# The stderr of a failed request on the production services behind the guard.
+# PHP's own lines may carry the marker: only the guard's lines are restricted.
+check_failure_log() {
+  local trigger="$1" token
+  token="$(log_token "$trigger")"
+
+  if raises_php_error "$trigger"; then
+    expect_guard_error_line "$GUARD_FAILED_PATTERN" "guard error line names the error type and file:line"
+  else
+    expect_guard_error_line "$GUARD_ENDED_PATTERN" "guard error line says the request ended early"
+  fi
+
+  case "$SERVICE" in
+    tent_harness)
+      expect_stderr_lines_lack "no leak in guard lines" '] OutputGuard ' "$MARKER" "$token"
+      if raises_php_error "$trigger"; then
+        # log_errors stays on: the diagnostic is not lost.
+        expect_new_stderr_line "$PHP_FATAL_LINE"
+      else
+        expect_no_new_stderr_marker
+      fi
+      ;;
+    tent_harness_log)
+      expect_stderr_lines_lack "no leak in guard error lines" "$GUARD_ERROR_PREFIX" "$MARKER" "$token"
+      if raises_php_error "$trigger"; then
+        expect_new_stderr_line "$GUARD_MESSAGE_LINE"
+        expect_failure_message "$token"
+      else
+        expect_new_stderr_line "$GUARD_ENDED_WARN_LINE"
+        expect_new_stderr_line "$GUARD_ENDED_DEBUG_LINE"
+      fi
+      expect_no_sender_warning
+      ;;
+  esac
+}
+
+# check_failure <trigger>
+check_failure() {
+  local trigger="$1"
+
+  case "$SERVICE" in
+    tent_harness_dev_*) ;;
+    *) stderr_log "$SERVICE" >"$TMP/stderr.before" ;;
+  esac
+  request_service "$FAILURE_MAX_TIME"
+
+  case " $CLEAN_SERVICES " in
+    *" $SERVICE "*) check_clean_failure "$trigger" ;;
+    *) check_raw_failure "$trigger" ;;
+  esac
+
+  case "$SERVICE" in
+    tent_harness | tent_harness_log) check_failure_log "$trigger" ;;
+  esac
+}
+
 # --- Run ---------------------------------------------------------------------
 
 echo "Testing ${IMAGE}"
@@ -578,5 +817,17 @@ for REQUEST_PATH in "${REQUEST_PATHS[@]}"; do
 
   for SERVICE in $TENT_SERVICES; do
     check_service "$reference"
+  done
+done
+
+# No upstream reference: the upstream could only answer a 404, which proves
+# nothing. The expected answer of a guarded service is the fixture.
+for trigger in "${FAILURE_TRIGGERS[@]}"; do
+  REQUEST_PATH="${FAIL_PATH_PREFIX}${trigger}"
+
+  for SERVICE in $TENT_SERVICES; do
+    # tent_harness_off allows exception only (see docker-compose.yml).
+    [[ "$SERVICE" != tent_harness_off || "$trigger" == exception ]] || continue
+    check_failure "$trigger"
   done
 done
