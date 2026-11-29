@@ -176,17 +176,26 @@ These settings cover only what the Tent container adds itself. They do not filte
 
 Tent sends the status, the headers and the body of a response once, at the end of the request. Output which reaches the client earlier stops PHP from sending the status and the headers: the client gets a `200` without the upstream headers, with that output in front of the body. Typical sources are an `echo` or `var_dump()` left in a middleware, a byte order mark or blank line before `<?php` in a configuration or extension file, and a warning printed by `display_errors`.
 
-Tent's entry point, `index.php`, guards against this: it drops any output printed before the response is sent, so the status, headers and body come from the `Response`. The guard starts before Tent's classes, your `extension/loader.php` and your `configuration/configure.php` are loaded. It works with any `display_errors` value and does not depend on the Docker image, so [source-tarball deployments](#source-tarball-deployments) get the same protection.
+Tent's entry point, `index.php`, guards against this: it drops any output printed before the response is sent, so the status, headers and body come from the `Response`. The guard starts before Tent's classes, your `extension/loader.php` and your `configuration/configure.php` are loaded.
+
+In the `discard` (default) and `log` modes, the guard also turns a [failed request](#failed-requests) into a `500` which carries no error message, and sets two PHP settings at runtime, on every request:
+
+- `display_errors` is set to `0`, so PHP does not print its diagnostics;
+- `log_errors` is set to `1` when it was off, so those diagnostics go to the [error log](#where-diagnostics-go).
+
+The protection therefore does not depend on your PHP configuration or on the Docker image, and [source-tarball deployments](#source-tarball-deployments) get it too.
 
 ### `TENT_OUTPUT_GUARD`
 
 This environment variable selects the mode of the guard.
 
-| Value | Stray output |
-|-------|--------------|
-| `discard` (default, also used when unset, empty or blank) | Dropped silently |
-| `log` | Dropped and [reported in the log](#log-lines) |
-| `off` | Not guarded: it reaches the client and can cost the response its status and headers. Use it only while debugging |
+| Value | Stray output | [Failed request](#failed-requests) |
+|-------|--------------|------------------------------------|
+| `discard` (default, also used when unset, empty or blank) | Dropped silently | Answered with a `500` and [logged](#failure-log-lines) |
+| `log` | Dropped and [reported in the log](#log-lines) | Answered with a `500` and [logged](#failure-log-lines) |
+| `off` | Not guarded: it reaches the client and can cost the response its status and headers | Left to PHP, and so is `display_errors` |
+
+Use `off` only while debugging.
 
 Values are case-insensitive, and surrounding whitespace is ignored. Any other value behaves as `discard` and writes this line to the log on every request:
 
@@ -215,28 +224,84 @@ In `log` mode, a request which printed stray output logs the number of bytes dro
 
 - The excerpt holds the first 200 bytes, followed by `…(truncated)` when more was dropped. Tent writes newlines, carriage returns and tabs as `\n`, `\r` and `\t`, and other control characters as `\xHH`. Apache then escapes backslashes and non-ASCII bytes, so its log shows a newline as `\\n` and `…` as `\xe2\x80\xa6`.
 - Nothing is logged when there was no stray output. The lines do not say which file printed it.
-- The lines are also written when the request ends with an uncaught exception. They are not written when it ends with `exit` or `die`, or with a fatal error which is not an exception (such as memory exhaustion or the execution time limit).
-- If your code closes the guard's buffer (for example, with an `ob_end_clean()` which has no matching `ob_start()`), whatever is printed afterwards reaches the client, and `log` mode writes:
+- The lines are also written when the request [fails](#failed-requests), before the [failure lines](#failure-log-lines). After memory exhaustion PHP drops its output buffers itself, so the lines can be missing.
+- If your code closes the guard's buffer (for example, with an `ob_end_clean()` which has no matching `ob_start()`), whatever is printed afterwards reaches the client. When the request then completes, `log` mode writes:
 
 ```text
 [WARN] OutputGuard buffer was closed before the response was sent; stray output may have reached the client
 ```
 
-> **Warning:** the excerpt may contain sensitive data. A `var_dump()` of a request or of the configuration can print `Authorization` headers, cookies or credentials. The excerpt is logged at `debug` level, and `LOG_LEVEL` defaults to `debug`. Set `LOG_LEVEL=info` or higher to remove it: with `info` or `warn`, the byte-count line stays. With `error`, none of the guard's lines are written, the unknown-value warning included. `LOG_LEVEL` values are lowercase.
+> **Warning:** the excerpt may contain sensitive data. A `var_dump()` of a request or of the configuration can print `Authorization` headers, cookies or credentials. The excerpt is logged at `debug` level, and `LOG_LEVEL` defaults to `debug`. Set `LOG_LEVEL=info` or higher to remove it: with `info` or `warn`, the byte-count line stays. With `error`, the byte-count line, the closed-buffer line and the unknown-value warning are not written either; only the `error` [failure lines](#failure-log-lines) remain. `LOG_LEVEL` values are lowercase.
+
+### Failed requests
+
+In the `discard` and `log` modes, a request fails when:
+
+- it ends before Tent starts sending the response: an uncaught exception or `Error`, a fatal error such as memory exhaustion or the execution time limit, `exit` or `die`, or an exception caught by your own `set_exception_handler()` handler; or
+- PHP records a fatal error after that point.
+
+This covers your custom classes, and the loading of `extension/loader.php` and `configuration/configure.php`. If the headers are still unsent, Tent answers:
+
+```text
+HTTP/1.1 500 Internal Server Error
+Cache-Control: no-store
+Content-Type: text/plain;charset=UTF-8
+
+Internal Server Error
+```
+
+- Every header queued until then is dropped, including those set with `header()` (`Set-Cookie` and `Location`, for example), and a status set by your code is replaced. Headers added by Apache, such as `Server`, are still sent.
+- Tent sets `Content-Type: text/plain`; PHP appends the charset.
+- Output still buffered is dropped. The error message and the stack trace are not part of the response (see the exceptions in [What the guard does not cover](#what-the-guard-does-not-cover)).
+
+If the headers were already sent before the failure (for example, your code called `flush()`, or closed the guard's buffer and printed), Tent cannot answer a `500`: the response is left as is, and the failure is only logged. After a `flush()`, for example, the client keeps a `200`.
+
+With `TENT_OUTPUT_GUARD=off`, Tent does none of this: PHP decides what the client receives, depending on `display_errors` (see [on a fatal error](#where-diagnostics-go)).
+
+#### Failure log lines
+
+Both the `discard` and the `log` modes write these lines to the [error log](#where-diagnostics-go). For example, when a middleware throws `new RuntimeException('marker')`, the `darthjee/tent` image writes PHP's own line followed by two lines from Tent (stack traces shortened here):
+
+```text
+[<time>] [php:error] [pid <pid>:tid <tid>] [client <address>:<port>] PHP Fatal error:  Uncaught RuntimeException: marker in /var/www/html/extension/ExampleMiddleware.php:16\nStack trace:\n#0 ...
+[<time>] [php:notice] [pid <pid>:tid <tid>] [client <address>:<port>] [ERROR] OutputGuard request failed: E_ERROR in /var/www/html/extension/ExampleMiddleware.php:16; answered 500
+[<time>] [php:notice] [pid <pid>:tid <tid>] [client <address>:<port>] [DEBUG] OutputGuard failure message: Uncaught RuntimeException: marker in /var/www/html/extension/ExampleMiddleware.php:16\\nStack trace:\\n#0 ...\xe2\x80\xa6(truncated)
+```
+
+| Level | Message | Written when |
+|-------|---------|--------------|
+| `error` | `OutputGuard request failed: <TYPE> in <file>:<line>; answered 500` | A fatal error ended the request, uncaught exceptions included |
+| `error` | `OutputGuard request ended before the response was sent; answered 500` | The request ended early without a fatal error: `exit`, `die`, or an exception caught by your exception handler |
+| `debug` | `OutputGuard failure message: <message>` | With the `request failed` line only |
+
+- When the headers were already sent, both `error` lines end with `headers already sent, response left as is` instead of `answered 500`.
+- `<TYPE>` is `E_ERROR`, `E_PARSE`, `E_CORE_ERROR`, `E_COMPILE_ERROR`, `E_USER_ERROR` or `E_RECOVERABLE_ERROR`. An uncaught exception is reported as `E_ERROR`, and its message starts with `Uncaught`.
+- The `error` lines never carry the error message. The `debug` line holds its first 200 bytes, escaped and truncated like the [stray output excerpt](#log-lines).
+- `LOG_LEVEL` filters these lines: the `error` lines are written at every level, and the `debug` line only at `debug`, the default. This filtering needs Tent's `Logger`. For a failure before it is loaded, which is only possible very early in Tent's own `loader.php`, the lines go straight to PHP's `error_log()`, with the same `[LEVEL]` prefix and no filtering.
+
+> **Warning:** treat the PHP error log as sensitive. The guard turns `log_errors` on, and PHP's own line (`PHP Fatal error: ...`) holds the error message, and the stack trace of an uncaught exception, whatever `LOG_LEVEL` is. Only Tent's own lines follow the `error` / `debug` split.
+
+#### Error reporters
+
+Error reporters set up in `configure.php` (Sentry, Bugsnag, or your own `set_exception_handler()` and `register_shutdown_function()` calls) keep working: PHP calls them as usual, and in a shutdown function `error_get_last()` still returns the fatal error which ended the request.
+
+- **Exception handlers.** What the handler prints is dropped, and so are the status and the headers it sets: the client receives Tent's `500`. PHP considers the exception handled and does not log it, and Tent's only failure line, `request ended before the response was sent`, does not name it, so make sure your handler records the exception.
+- **Shutdown functions.** They run after the guard's own handler, so what they print is **not** dropped: it is appended to the response (see below).
 
 ### What the guard does not cover
 
-- **`flush()`** sends the status and the headers at once, before Tent has set them, even though the output itself stays buffered. Do not call it.
-- **`header()`** calls made by your code take effect, even after something was printed. This is not a supported way to set headers: put them on the `Response`.
-- **`exit` and `die`** end the request before Tent sends the response. The client receives an empty body, and whatever was printed is dropped.
+- **`flush()`** sends the status and the headers at once, before Tent has set them, even though the output itself stays buffered. Do not call it. If the request then fails, Tent cannot answer a `500`.
+- **`header()`** calls made by your code take effect on successful requests, even after something was printed. This is not a supported way to set headers: put them on the `Response`.
 - **Output produced before `index.php` runs**, such as PHP's startup warning for a request body larger than `post_max_size` when `display_errors` is on.
-- **Errors which stop the request.** See what the client receives [on a fatal error](#where-diagnostics-go).
+- **Shutdown functions registered by your code**, including any registered from `configure.php`. They run after the guard's handler, and what they print is appended to the response, of successful and failed requests alike. For example, the body of a failed request becomes `Internal Server Error[user shutdown output]`. Do not print from them.
+- **`display_errors` turned back on by your code**, for example with `ini_set('display_errors', '1')`. After memory exhaustion, PHP then sends its error message to the client, with a `200`. Do not do that.
+- **Fatal errors in a background refresh under PHP-FPM.** [`CacheStalenessMiddleware`](./middlewares.md#cachestalenessmiddleware) defers its refresh until after the response with `fastcgi_finish_request()`, and the guard does not see a fatal error raised there. The client is unaffected, and PHP's error log records it. Under `mod_php`, as in the `darthjee/tent` image, the refresh runs before the response is sent, so a fatal error in it fails the request like any other.
 
 ## PHP error output
 
 The `darthjee/tent` image sets `display_errors = Off` and `log_errors = On` in `/usr/local/etc/php/conf.d/tent.ini`. A PHP warning, notice or deprecation is written to the log, so it does not change the status, the headers or the body of the response.
 
-The development and test images (`darthjee/dev_tent` and `darthjee/tent-test`) do not use these settings. They keep `display_errors` on, so a diagnostic that is only logged in production is printed in their command output. In responses served through `index.php`, the [output guard](#stray-output) drops printed warnings, notices and deprecations, unless `TENT_OUTPUT_GUARD=off`.
+The development and test images (`darthjee/dev_tent` and `darthjee/tent-test`) do not use these settings. They keep `display_errors` on, so a diagnostic that is only logged in production is printed in their command output. For requests served through `index.php`, the [output guard](#stray-output) forces `display_errors` off (and `log_errors` on), unless `TENT_OUTPUT_GUARD=off`: their diagnostics go to the log instead of the response.
 
 `display_errors` covers PHP diagnostics only. Output printed by your own files, such as a stray `echo`, or a byte order mark or blank line before `<?php`, is dropped by the [output guard](#stray-output).
 
@@ -264,9 +329,9 @@ One example of each, plus a Tent `Logger` line (the third one). `<time>`, `<pid>
 - Deprecations are included because the image sets `LogLevel warn php:info`. With Apache's `LogLevel warn` alone, they are dropped.
 - Tent's `Logger` lines use `[php:notice]` whatever their own level is. That level (`[DEBUG]`, `[INFO]`, `[WARN]` or `[ERROR]`) is part of the message. `LOG_LEVEL` filters these lines only; it does not filter PHP diagnostics.
 - Apache escapes non-ASCII characters and line breaks. In the example, `\xe2\x80\x94` is a dash. The stack trace of an uncaught exception stays on one line, with `\n` between its parts.
-- On a fatal error, uncaught exceptions included, what the client receives depends on `display_errors`, provided nothing was sent before the error. Stray output dropped by the [output guard](#stray-output) does not count as sent.
-  - `display_errors = Off` (the production image): a `500` with an empty body.
-  - `display_errors = On`: the status stays `200`. The body is empty in some cases, such as the execution time limit, but holds PHP's error message for an uncaught exception or `Error` (for example, a call to an undefined function) and for memory exhaustion. The `500` for this case is tracked in [issue #340](https://github.com/darthjee/tent/issues/340).
+- On a fatal error, uncaught exceptions included, what the client receives depends on [`TENT_OUTPUT_GUARD`](#tent_output_guard):
+  - `discard` (the default) and `log`: the [`500` of a failed request](#failed-requests), with the body `Internal Server Error`, whatever `display_errors` was configured to. This requires the headers to be still unsent; stray output dropped by the guard does not count as sent.
+  - `off`: PHP decides, depending on `display_errors`, provided nothing was printed before the error. With `Off` (the production image), a `500` with an empty body. With `On`, a `200` with PHP's error message in the body.
 
 Command-line PHP inside the image writes its diagnostics to stderr, and the script output stays on stdout. With `docker run`, that stderr is part of the container's logs. With `docker exec` (or `docker compose exec`), it goes to your terminal session and not to `docker logs`.
 
@@ -274,7 +339,7 @@ Command-line PHP inside the image writes its diagnostics to stderr, and the scri
 
 **PHP settings.** Mount a file named `/usr/local/etc/php/conf.d/zz-<name>.ini`. PHP reads it after `tent.ini`, so the settings in your file win and all the others keep the image values. A file whose name sorts before `tent.ini`, such as `custom.ini`, cannot override what `tent.ini` sets.
 
-For example, to print diagnostics in the response while you debug, use this `zz-local.ini` and set [`TENT_OUTPUT_GUARD=off`](#tent_output_guard). Without the variable, the output guard drops warnings, notices and deprecations from the response.
+For example, to print diagnostics in the response while you debug, use this `zz-local.ini` and set [`TENT_OUTPUT_GUARD=off`](#tent_output_guard). The variable is what keeps `display_errors = On` effective: in the `discard` and `log` modes the output guard turns `display_errors` off again on every request.
 
 ```ini
 display_errors = On
@@ -290,9 +355,9 @@ services:
       - ./proxy/php/zz-local.ini:/usr/local/etc/php/conf.d/zz-local.ini:ro
 ```
 
-Do not use these settings in production: a diagnostic then turns the response into a `200` without its headers, with the message in the body.
+Do not use these settings in production: a diagnostic then turns the response into a `200` without its headers, with the message in the body, and [failed requests](#failed-requests) are no longer answered with Tent's `500`.
 
-> **Warning:** do not bind-mount a file over `/usr/local/etc/php/conf.d/tent.ini`. It replaces the whole production configuration and silently turns `display_errors` back on. It also turns `log_errors` off, so PHP diagnostics no longer reach stderr, and the upload limits return to PHP's defaults unless your file sets them. Use a `zz-<name>.ini` file instead.
+> **Warning:** do not bind-mount a file over `/usr/local/etc/php/conf.d/tent.ini`. It replaces the whole production configuration and silently turns `display_errors` back on. It also turns `log_errors` off, so PHP diagnostics no longer reach stderr, and the upload limits return to PHP's defaults unless your file sets them. The [output guard](#stray-output) overrides `display_errors` and `log_errors` for requests served through `index.php`, but not in `off` mode, in command-line PHP or for errors raised before it starts. Use a `zz-<name>.ini` file instead.
 
 **Log level.** Mount a `*.conf` file with a `LogLevel` directive in `/etc/apache2/tent.d/`, the same folder used for the access-log [drop-in files](#drop-in-overrides). It is read after the image's level. For example, this `log-level.conf` stops logging deprecations:
 
@@ -307,7 +372,7 @@ Mount it with `-v ./log-level.conf:/etc/apache2/tent.d/log-level.conf:ro`.
 
 ### Log access and rotation
 
-- **Restrict access to the logs.** Diagnostics may include server paths and request data: error messages, upstream URLs, the client address, the `Referer` header (query string included) and, in the stack trace of an uncaught exception, argument values.
+- **Restrict access to the logs.** Diagnostics may include server paths and request data: error messages, upstream URLs, the client address, the `Referer` header (query string included) and, in the stack trace of an uncaught exception, argument values. `LOG_LEVEL` does not remove PHP's own lines, error messages included.
 - **Configure log rotation.** Docker's default `json-file` logging driver does not rotate logs. A client which can trigger a warning on every request produces at least one log line per request, which can fill the host disk.
 
 With `docker run`:
@@ -346,7 +411,7 @@ Also use an error log level which keeps deprecations. Under Apache with `mod_php
 LogLevel warn php:info
 ```
 
-The [output guard](#stray-output) does not depend on these settings: stray output is discarded with no configuration.
+The [output guard](#stray-output) does not depend on these settings: stray output is discarded, and [failed requests](#failed-requests) are answered with a `500`, with no configuration. The settings above still matter in `off` mode and for errors raised before the guard starts.
 
 #### Environment variables
 
@@ -373,13 +438,13 @@ The [output guard](#stray-output) does not depend on these settings: stray outpu
   env[LOG_LEVEL] = info
   ```
 
-If `TENT_OUTPUT_GUARD` never reaches PHP, the safe default, `discard`, applies. If `LOG_LEVEL` never reaches PHP, its default, `debug`, applies, and that includes the [excerpt](#log-lines) in `log` mode.
+If `TENT_OUTPUT_GUARD` never reaches PHP, the safe default, `discard`, applies. If `LOG_LEVEL` never reaches PHP, its default, `debug`, applies, and that includes the [excerpt](#log-lines) in `log` mode and the [failure message](#failure-log-lines) in both `discard` and `log` modes.
 
 ### Upgrade note
 
 When you upgrade a `darthjee/tent` image which did not have these settings:
 
-- **Responses are no longer corrupted by PHP diagnostics.** A request which raised a warning now returns the real upstream status and headers (before, it returned a `200` with the headers dropped and the warning in the body). A request which hits a fatal error now returns a `500` with an empty body (before, a `200` with the error text).
+- **Responses are no longer corrupted by PHP diagnostics.** A request which raised a warning now returns the real upstream status and headers (before, it returned a `200` with the headers dropped and the warning in the body). A request which hits a fatal error now returns a `500` (before, a `200` with the error text). See [Failed requests](#failed-requests) for its headers and body.
 - **New lines on stderr.** PHP diagnostics now appear as `[php:*]` lines (`[php:error]`, `[php:warn]`, `[php:notice]` and, for deprecations, `[php:info]`). They may trigger log alerts. Tent's own `[php:notice]` lines were already there. Configure log rotation.
 - **Do not bind-mount over `tent.ini`.** If you mount your own `/usr/local/etc/php/conf.d/tent.ini`, for example to change the upload limits, move your settings to a `zz-<name>.ini` file in the same folder. Otherwise `display_errors` stays on.
 - **Command-line diagnostics moved from stdout to stderr.**
@@ -388,6 +453,14 @@ When you upgrade a `darthjee/tent` image which did not have these settings:
 When you upgrade from a version without the [output guard](#stray-output), with the Docker images or the source tarball:
 
 - **Stray output is now discarded by default; set `TENT_OUTPUT_GUARD=off` to restore the previous behaviour.** This affects debugging with `echo` or `var_dump()`, warnings printed by `display_errors`, and custom code which prints and then calls `exit`, or writes straight to the output.
+
+When you upgrade from a version which did not answer [failed requests](#failed-requests) with a `500`, with the Docker images or the source tarball (`TENT_OUTPUT_GUARD=off` disables this, along with the rest of the output guard):
+
+- **`exit` and `die` now fail the request.** Custom code which ends the request itself, such as a redirect with `header()` followed by `exit`, or a preflight request answered in `configure.php`, now gets a `500` without its headers. Return a `Response` instead, for example from a middleware with `$request->setResponse()`.
+- **Custom exception handlers no longer shape the response.** The status, headers and body set by a `set_exception_handler()` handler are replaced by Tent's `500`.
+- **Fatal errors return a different response:** the body `Internal Server Error` with `Cache-Control: no-store`, instead of an empty body or PHP's error text.
+- **`display_errors` is forced off** and `log_errors` on. In the development and test images, diagnostics move from the response to the log.
+- **New lines on stderr.** Each failed request writes an [`[ERROR]` line](#failure-log-lines), even with `LOG_LEVEL=error`. It may trigger log alerts.
 
 When you upgrade a `darthjee/tent` image which did not have the [server identity](#server-identity) settings:
 

@@ -412,12 +412,35 @@ Cache guards, such as a middleware that calls `skipCache()`, belong in `prependM
 
 Every byte of the response must go through the `Response`: its status, headers and body. Change it in `processResponse()`, or build one and pass it to `$request->setResponse()`.
 
-- Anything printed directly (`echo`, `var_dump()`, PHP warnings shown by `display_errors`, or a byte order mark or blank line before `<?php` in a configuration or extension file) is discarded, unless `TENT_OUTPUT_GUARD=off`.
-- To find the culprit, set `TENT_OUTPUT_GUARD=log`: it logs how many bytes were dropped and an excerpt, which may contain sensitive data. For your own debug messages, use `Tent\Log\Logger::debug()`.
+- Anything printed directly (`echo`, `var_dump()`, or a byte order mark or blank line before `<?php` in a configuration or extension file) is discarded, unless `TENT_OUTPUT_GUARD=off`.
+- PHP warnings, notices and deprecations are not printed: unless `TENT_OUTPUT_GUARD=off`, Tent turns `display_errors` off, so they go to the error log.
+- To find the culprit of stray output, set `TENT_OUTPUT_GUARD=log`: it logs how many bytes were dropped and an excerpt, which may contain sensitive data. For your own debug messages, use `Tent\Log\Logger::debug()`.
 - Calling `header()` directly, or writing or streaming straight to the output (`php://output`, `flush()`), is unsupported.
-- Do not end the request with `exit` or `die`: the client receives an empty body.
+- Do not end the request with `exit` or `die`: Tent treats it as a failure (see below).
 
 See [Stray output](guides/tent/reference.md#stray-output) in the reference.
+
+### Failures
+
+An exception or fatal error escaping a custom middleware, matcher or handler makes Tent answer `500 Internal Server Error`, with `Cache-Control: no-store` and the plain text body `Internal Server Error`, never the exception text. `exit` and `die` get the same answer.
+
+- The `500` replaces the whole response: queued headers are dropped, and the rule's `processResponse()` methods do not run on it.
+- `OutputGuard` logs the failure. For an exception or fatal error, it writes the error type and `file:line` at `error` level, and the message at `debug` level. An uncaught exception has the type `E_ERROR`.
+- PHP also logs the error itself, message included, whatever `LOG_LEVEL` is. Do not put secrets in exception messages.
+- If the headers were already sent, for example after `flush()`, the response is left as is and the failure is only logged.
+- With `TENT_OUTPUT_GUARD=off`, none of this applies: PHP decides what the client receives.
+
+To answer with another status, catch the exception in your class and build the `Response` yourself, for example in `processRequest()`:
+
+```php
+$request->setResponse(new Response([
+    'body' => 'Service Unavailable',
+    'httpCode' => 503,
+    'headers' => ['Content-Type: text/plain']
+]));
+```
+
+See [Failed requests](guides/tent/reference.md#failed-requests) in the reference.
 
 ### Performance Considerations
 
