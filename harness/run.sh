@@ -3,6 +3,9 @@
 # End-to-end harness for the production tent image: proves that stray output (a
 # PHP warning, an echo) never corrupts a proxied response, and that each defence
 # (display_errors off in the image, OutputGuard in index.php) does so on its own.
+# Where the output does get through (the guard off), it also proves that the
+# dropped status and headers are logged, naming where the output started, and
+# that the guarded production services log no such warning.
 #
 # Usage: make harness ARCH=<host arch>   (build the verify tag, then run)
 #        make ci-harness ARCH=<arch>     (run against an existing verify tag)
@@ -61,6 +64,10 @@ GUARD_WARN_LINE='[WARN] OutputGuard discarded 16 bytes of stray output before th
 # then escapes that backslash. A raw newline reaching Apache would be printed
 # with a single backslash, so this only matches the guard's own escaping.
 GUARD_DEBUG_LINE='[DEBUG] OutputGuard stray output excerpt: tent smoke echo\\n'
+# ResponseSender's warning for headers already sent. The origin is matched by
+# file name only: neither the container path nor the line number is a contract.
+SENDER_WARN_TEXT='ResponseSender headers already sent (output started at '
+SENDER_WARN_ORIGIN='SmokeOutputMiddleware.php:'
 
 READY_TIMEOUT="${TENT_HARNESS_READY_TIMEOUT:-60}"
 LOG_TIMEOUT=10
@@ -374,6 +381,27 @@ expect_new_stderr_line() {
   pass "one new stderr line: ${text}"
 }
 
+# The latest ResponseSender warning must give the middleware as the place where
+# the output started. Reads the stderr.after left by expect_new_stderr_line.
+expect_sender_warning_origin() {
+  local check="ResponseSender warning names ${SENDER_WARN_ORIGIN}" line
+  line="$(grep -a -F -e "$SENDER_WARN_TEXT" "$TMP/stderr.after" | tail -n 1)" || true
+  [[ "$line" == *"$SENDER_WARN_TEXT"*"$SENDER_WARN_ORIGIN"* ]] ||
+    fail "$check" "got: ${line}"
+  pass "$check"
+}
+
+# No ResponseSender warning at all, readiness requests included: behind the guard
+# the headers are still unsent. Reads the stderr.after left by
+# expect_new_stderr_line.
+expect_no_sender_warning() {
+  local count
+  count="$(count_lines "$SENDER_WARN_TEXT" "$TMP/stderr.after")"
+  [[ "$count" == 0 ]] ||
+    fail "no ResponseSender warning on stderr" "found on ${count} stderr lines"
+  pass "no ResponseSender warning on stderr"
+}
+
 expect_warning_not_on_stdout() {
   local count
   stdout_log "$SERVICE" >"$TMP/stdout"
@@ -398,8 +426,9 @@ check_clean_response() {
   expect_upstream_headers "$reference"
 }
 
-# Guard off, display_errors off: the previous behaviour for the echo, while the
-# warning stays out of the body.
+# Guard off, display_errors off: the echo reaches the client and costs the
+# upstream status and headers (ResponseSender's warning about it is asserted by
+# check_service), while the PHP warning stays out of the body.
 check_unguarded_response() {
   local reference="$1" expected="$TMP/body.expected"
 
@@ -446,17 +475,21 @@ check_service() {
       [[ "$(count_lines OutputGuard "$TMP/stderr.after")" == 0 ]] ||
         fail "no OutputGuard line on stderr" "discard mode must be silent"
       pass "no OutputGuard line on stderr"
+      expect_no_sender_warning
       ;;
     tent_harness_log)
       expect_new_stderr_line "$STRAY_WARNING"
       expect_warning_not_on_stdout
       expect_new_stderr_line "$GUARD_WARN_LINE"
       expect_new_stderr_line "$GUARD_DEBUG_LINE"
+      expect_no_sender_warning
       ;;
     tent_harness_off)
       check_unguarded_response "$reference"
       expect_new_stderr_line "$STRAY_WARNING"
       expect_warning_not_on_stdout
+      expect_new_stderr_line "$SENDER_WARN_TEXT"
+      expect_sender_warning_origin
       ;;
     tent_harness_dev_off)
       check_corrupted_response
