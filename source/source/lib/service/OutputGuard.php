@@ -102,6 +102,11 @@ final class OutputGuard
     private bool $closed = false;
 
     /**
+     * @var bool Whether the guard's buffer was ended by someone else.
+     */
+    private bool $unwoundExternally = false;
+
+    /**
      * @var bool Whether discard() has run to its end, marking the request as completed.
      */
     private bool $completed = false;
@@ -268,6 +273,10 @@ final class OutputGuard
      * Output callback of the guard's buffer: counts the bytes, keeps the first
      * ones as the log excerpt and drops everything.
      *
+     * It also records that the buffer was ended by someone else: PHP flags the
+     * last call of a buffer with PHP_OUTPUT_HANDLER_FINAL, and the guard marks
+     * itself as closed before ending its own buffer.
+     *
      * PHP forbids output from within an output handler, so this method must not
      * call any ob_* function, print or log.
      *
@@ -277,6 +286,10 @@ final class OutputGuard
      */
     public function capture(string $chunk, int $phase): string
     {
+        if (($phase & PHP_OUTPUT_HANDLER_FINAL) !== 0 && !$this->closed) {
+            $this->unwoundExternally = true;
+        }
+
         $this->discardedBytes += strlen($chunk);
 
         $remaining = self::EXCERPT_BYTES - strlen($this->excerpt);
@@ -298,6 +311,7 @@ final class OutputGuard
     public function discard(): void
     {
         if ($this->started && !$this->closed) {
+            // Set first, so that capture() does not take the guard's own close for an external one.
             $this->closed = true;
             $this->closeBuffers();
         }
@@ -359,14 +373,17 @@ final class OutputGuard
 
     /**
      * Drops the output buffered by a request that never completed, and reports
-     * what is still pending to the log.
+     * what is still pending to the log, including a buffer ended by someone else
+     * before the failure. A buffer wiped by PHP itself, after running out of
+     * memory, is not reported as such.
      *
      * @return void
      */
     private function abandonBuffers(): void
     {
+        // Set first, so that capture() does not take the guard's own close for an external one.
         $this->closed = true;
-        $this->closeBuffers(false);
+        $this->closeBuffers(true);
         $this->reportInvalidValue();
     }
 
@@ -390,12 +407,15 @@ final class OutputGuard
      * Closes the guard's buffer, along with any buffer opened above it, and
      * reports the output dropped.
      *
-     * @param boolean $reportEarlyClose Whether finding the buffer already closed is reported. The
-     *                                  failure path disables it, as PHP wipes every buffer itself
-     *                                  after an out of memory error.
+     * A buffer found already gone is reported as closed early only when capture()
+     * saw someone else end it; otherwise PHP wiped it itself, after running out
+     * of memory. Either way, the output received before the buffer went away is
+     * only reported for a failed request.
+     *
+     * @param boolean $failing Whether the request failed, as opposed to having succeeded.
      * @return void
      */
-    private function closeBuffers(bool $reportEarlyClose = true): void
+    private function closeBuffers(bool $failing = false): void
     {
         if (ob_get_level() > $this->baseLevel) {
             while (ob_get_level() > $this->baseLevel + 1) {
@@ -406,12 +426,17 @@ final class OutputGuard
             }
 
             ob_end_clean();
-        } elseif ($reportEarlyClose) {
-            $this->reportEarlyClose();
+            $this->reportDiscarded();
             return;
         }
 
-        $this->reportDiscarded();
+        if ($this->unwoundExternally) {
+            $this->reportEarlyClose();
+        }
+
+        if ($failing) {
+            $this->reportDiscarded();
+        }
     }
 
     /**

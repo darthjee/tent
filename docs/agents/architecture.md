@@ -78,10 +78,12 @@ The guard decides *when* a failure response is due and delegates *what* it looks
 | Value | Stray output | Request failure |
 |-------|--------------|-----------------|
 | `discard` | Default (also for unset or empty values): dropped silently | 500 and log lines |
-| `log` | Dropped; the byte count is logged at `warn` and an escaped excerpt (possibly sensitive) at `debug`, or a `warn` line if user code closed the guard's buffer before a successful response | 500 and log lines |
+| `log` | Dropped; the byte count is logged at `warn` and an escaped excerpt (possibly sensitive) at `debug`. A `warn` line also reports that user code closed the guard's buffer before the response was sent (see below) | 500 and log lines |
 | `off` | No buffer is opened. Set by the `tent_app` dev container, so that warnings stay visible | Raw PHP behaviour: no shutdown handler, no `ini_set` |
 
 Any other value behaves as `discard` and logs a `warn` line on every request. Handlers or middlewares writing or streaming straight to the output are unsupported.
+
+The closed-buffer line relies on what the buffer callback observed, not on the buffer level alone. PHP flags the last call of a buffer with `PHP_OUTPUT_HANDLER_FINAL`, and the guard marks itself as closed before ending its own buffer, so a `FINAL` call before that means someone else ended it. A buffer found gone with this recorded is reported on success and on failure alike (before the failure lines); only the failure path also logs the bytes received before the buffer went away. PHP removes the buffers itself after an out of memory error without such a call, so that case is not reported. Nor is a buffer which was ended and replaced by another one still open when the guard closes.
 
 #### Failure handling (`log` and `discard`)
 
