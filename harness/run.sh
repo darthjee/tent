@@ -14,6 +14,11 @@
 # (Apache closes the connection after a 500, so nothing is claimed about which
 # worker answers). A trigger a service does not allow must be proxied.
 #
+# Finally, requests which send their head and then fail
+# (/__harness/fail/flush-<kind> and /__harness/fail/stream-<kind>) must be left
+# as they were sent: the trigger's head, an exact body, nothing appended, no leak,
+# and the guard's "headers already sent, response left as is" log line.
+#
 # Before any service starts, it also proves that the image under test ships no
 # harness code, and reads the body of the server error response from it (and from
 # the working tree, for the dev services).
@@ -68,6 +73,19 @@ REQUEST_PATHS=(
 # on every service whose TENT_HARNESS_FAIL (docker-compose.yml) allows it.
 FAIL_PATH_PREFIX='/__harness/fail/'
 FAILURE_TRIGGERS=(exception error fatal oom swallow exit)
+# The triggers which send their head before failing, and the only services whose
+# TENT_HARNESS_FAIL allows them.
+PARTIAL_TRIGGERS=(
+  flush-exception flush-error flush-fatal flush-oom flush-swallow flush-exit
+  stream-exception stream-error stream-fatal stream-oom
+)
+PARTIAL_SERVICES="tent_harness tent_harness_log tent_harness_dev_guard"
+# The head they send. The header name is in lower case, as normalise_headers
+# prints it.
+PARTIAL_STATUS=203
+PARTIAL_HEADER='x-tent-harness-partial'
+# SmokeOutputMiddleware::PARTIAL_BODY, without its trailing newline.
+PARTIAL_BODY='tent harness partial body'
 # Not allowed on tent_harness_off, which makes it the target of the gating check.
 REFUSED_TRIGGER=fatal
 # Requested after each failure, to prove that the service is still healthy.
@@ -95,6 +113,10 @@ GUARD_ERROR_PREFIX='[ERROR] OutputGuard'
 # Patterns of the whole error line: the type and the location are no contract.
 GUARD_FAILED_PATTERN='\[ERROR] OutputGuard request failed: [^ ]+ in [^ ]+:[0-9]+; answered 500$'
 GUARD_ENDED_PATTERN='\[ERROR] OutputGuard request ended before the response was sent; answered 500$'
+# The same two lines for a failure after the head was sent.
+GUARD_FAILED_SENT_PATTERN='\[ERROR] OutputGuard request failed: [^ ]+ in [^ ]+:[0-9]+; headers already sent, response left as is$'
+GUARD_ENDED_SENT_PATTERN='\[ERROR] OutputGuard request ended before the response was sent; headers already sent, response left as is$'
+GUARD_EARLY_CLOSE_TEXT='OutputGuard buffer was closed before the response was sent'
 GUARD_MESSAGE_LINE='[DEBUG] OutputGuard failure message:'
 # A request ending early leaves the stray echo and the marker, one line each.
 GUARD_ENDED_BYTES=$((${#STRAY_ECHO} + 1 + ${#MARKER} + 1))
@@ -604,6 +626,17 @@ log_token() {
   printf '%s\n' "${token##*\\}"
 }
 
+# family_of <trigger>: `flush` or `stream`, for a trigger of PARTIAL_TRIGGERS.
+family_of() {
+  printf '%s\n' "${1%%-*}"
+}
+
+# kind_of <trigger>: how a trigger of PARTIAL_TRIGGERS fails, which is a trigger
+# of FAILURE_TRIGGERS: raises_php_error, leak_token and log_token take it.
+kind_of() {
+  printf '%s\n' "${1#*-}"
+}
+
 # expect_body_lacks <check> <text>...
 expect_body_lacks() {
   local check="$1" text
@@ -659,6 +692,17 @@ check_clean_failure() {
   expect_header "Content-Type: text/plain" "$content_type"
   expect_header "Cache-Control: no-store" 'cache-control: no-store'
   expect_no_upstream_headers "$fixture" "$content_type"
+}
+
+# The raw response holds one status line: no second status line or header block
+# was emitted.
+expect_single_head() {
+  local check="single status line and header block" count
+
+  # grep -c exits 1 when it counts nothing.
+  count="$(grep -a -c '^HTTP/' "${RESPONSE}.raw")" || true
+  [[ "$count" == 1 ]] || fail "$check" "expected 1 status line, got ${count}"
+  pass "$check"
 }
 
 # Guard off: the negative controls. Only containment is asserted, the rest of the
@@ -861,6 +905,11 @@ read_fixture "$SERVER_ERROR_BODY" /var/www/html/lib/service/ServerErrorResponder
 SERVICE=tent_harness_dev_guard
 read_fixture "$SERVER_ERROR_DEV_BODY" /home/app/app/source/lib/service/ServerErrorResponder.php \
   "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint php tent_harness_dev_guard
+
+# The whole body of a partial response, one per trigger family: nothing for
+# flush-, SmokeOutputMiddleware::PARTIAL_BODY for stream-.
+: >"$TMP/partial.flush.body"
+printf '%s\n' "$PARTIAL_BODY" >"$TMP/partial.stream.body"
 
 # shellcheck disable=SC2086 # the service list is split on purpose
 "${COMPOSE[@]}" up -d "$UPSTREAM_SERVICE" $TENT_SERVICES
