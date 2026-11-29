@@ -36,6 +36,22 @@ use Tent\Models\ProcessingRequest;
  * - `swallow`: installs an exception handler which prints MARKER without
  *   rethrowing, then throws;
  * - `exit`: prints MARKER and calls exit() before the response is sent.
+ *
+ * Two families of triggers send the head of a response (status PARTIAL_STATUS,
+ * `Content-Type: text/plain` and PARTIAL_HEADER naming the family) BEFORE failing
+ * like the trigger <kind> above, so that the failure happens once the headers are
+ * already sent. Each is allowed by its own TENT_HARNESS_FAIL item:
+ *
+ * - `flush-<kind>`: sends the head with a bare flush(), which ignores the output
+ *   buffers. No body is written, and whatever is printed afterwards stays in the
+ *   buffers still open. <kind> is `exception`, `error`, `fatal`, `oom`, `swallow`
+ *   or `exit`.
+ * - `stream-<kind>`: ends every output buffer, deliberately taking away the one
+ *   Tent guards the response with, then sends the head and PARTIAL_BODY to the
+ *   client. <kind> is `exception`, `error`, `fatal` or `oom`: there is no
+ *   `swallow` or `exit` variant, as the MARKER they print would reach the client.
+ *
+ * Any other `<family>-<kind>` name does nothing, and sends nothing.
  */
 class SmokeOutputMiddleware extends Middleware
 {
@@ -45,9 +61,32 @@ class SmokeOutputMiddleware extends Middleware
     public const MARKER = 'tent-harness-marker-5e1f';
 
     /**
+     * @var string Harmless body which the `stream-` triggers send before failing.
+     */
+    public const PARTIAL_BODY = "tent harness partial body\n";
+
+    /**
      * @var string Path prefix of the failure requests: the trigger follows it.
      */
     private const FAIL_PATH_PREFIX = '/__harness/fail/';
+
+    /**
+     * @var string Header naming the family of the trigger which sent the head.
+     */
+    private const PARTIAL_HEADER = 'X-Tent-Harness-Partial';
+
+    /**
+     * @var integer Status sent by the head: distinct from any answer of Tent's.
+     */
+    private const PARTIAL_STATUS = 203;
+
+    /**
+     * @var array<string, string[]> Failure kinds of each family sending a head.
+     */
+    private const PARTIAL_KINDS = [
+        'flush' => ['exception', 'error', 'fatal', 'oom', 'swallow', 'exit'],
+        'stream' => ['exception', 'error', 'fatal', 'oom'],
+    ];
 
     /**
      * Builds the middleware. Required: the base implementation dispatches to this
@@ -84,7 +123,7 @@ class SmokeOutputMiddleware extends Middleware
 
         foreach ($this->listFrom('TENT_HARNESS_FAIL') as $trigger) {
             if ($path === self::FAIL_PATH_PREFIX . $trigger) {
-                $this->fail($trigger);
+                $this->fire($trigger);
             }
         }
 
@@ -100,6 +139,74 @@ class SmokeOutputMiddleware extends Middleware
     private function listFrom(string $name): array
     {
         return array_map('trim', explode(',', (string) getenv($name)));
+    }
+
+    /**
+     * Fires an allowed trigger: a `<family>-<kind>` one sends the head its family
+     * describes before failing like <kind>, any other one fails right away. An
+     * unknown family, or a kind which the family does not list, does nothing: it
+     * is checked before the output is touched.
+     *
+     * @param string $trigger Name of the trigger.
+     * @return void
+     * @throws \RuntimeException For the `exception` and `swallow` kinds.
+     */
+    private function fire(string $trigger): void
+    {
+        $parts = explode('-', $trigger, 2);
+
+        if (count($parts) === 1) {
+            $this->fail($trigger);
+            return;
+        }
+
+        [$family, $kind] = $parts;
+
+        if (!in_array($kind, self::PARTIAL_KINDS[$family] ?? [], true)) {
+            return;
+        }
+
+        if ($family === 'stream') {
+            $this->unwindBuffers();
+            $this->sendHead($family);
+            echo self::PARTIAL_BODY;
+        } else {
+            $this->sendHead($family);
+        }
+
+        // Pushes to the client what was sent so far, the head included.
+        flush();
+        $this->fail($kind);
+    }
+
+    /**
+     * Ends every output buffer, Tent's guard buffer included, which drops what it
+     * held.
+     *
+     * @return void
+     */
+    private function unwindBuffers(): void
+    {
+        while (ob_get_level() > 0) {
+            // A non-removable buffer cannot be ended; stop instead of looping forever.
+            if (!ob_end_flush()) {
+                break;
+            }
+        }
+    }
+
+    /**
+     * Sets the status and the headers of a partial response. They are sent by the
+     * next flush() or unbuffered output.
+     *
+     * @param string $family Family of the trigger, sent as PARTIAL_HEADER.
+     * @return void
+     */
+    private function sendHead(string $family): void
+    {
+        http_response_code(self::PARTIAL_STATUS);
+        header('Content-Type: text/plain');
+        header(self::PARTIAL_HEADER . ': ' . $family);
     }
 
     /**
