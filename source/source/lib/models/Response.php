@@ -143,4 +143,50 @@ class Response extends SimpleModel
     {
         return $this->headers = $headers;
     }
+
+    /**
+     * Sets a single HTTP header, replacing any existing line with the same name.
+     *
+     * Every header line whose name (the trimmed text before the first ':') matches
+     * the given name, case-insensitively, is removed, and a single 'Name: value'
+     * line is appended, keeping the capitalization given by the caller. Other lines,
+     * including those without a ':', are kept in their original order and the list
+     * is re-indexed.
+     *
+     * Because all matching lines are replaced, repeated headers such as Set-Cookie
+     * collapse to a single line. To append another line instead, use setHeaders():
+     *   $response->setHeaders([...$response->headers(), 'Set-Cookie: a=b']);
+     *
+     * CR and LF characters are stripped from both the name and the value, so neither
+     * can be used to inject additional header lines.
+     *
+     * @param string $name  The header name.
+     * @param string $value The header value.
+     *
+     * @throws \InvalidArgumentException When the header name is empty.
+     *
+     * @return string The sanitized header value that was set.
+     */
+    public function setHeader(string $name, string $value): string
+    {
+        $name = str_replace(["\r", "\n"], '', $name);
+        $value = str_replace(["\r", "\n"], '', $value);
+
+        if (trim($name) === '') {
+            throw new \InvalidArgumentException('Header name must not be empty');
+        }
+
+        $kept = array_filter($this->headers, function ($line) use ($name) {
+            if (strpos($line, ':') === false) {
+                return true;
+            }
+            [$lineName] = explode(':', $line, 2);
+            return strcasecmp(trim($lineName), trim($name)) !== 0;
+        });
+
+        $kept[] = "$name: $value";
+        $this->headers = array_values($kept);
+
+        return $value;
+    }
 }
