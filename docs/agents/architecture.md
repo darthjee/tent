@@ -124,6 +124,18 @@ Emits the synthetic 500 of a failed request. `respond()` runs, in order: `header
 
 The caller must check that the headers are still unsent. Like the guard, the class is required before `loader.php` and has no load-time dependency; it only uses literal strings, so it works after running out of memory. Its header remover and emitters are injectable, as in `ResponseSender`.
 
+### `ResponseSender` (`source/source/lib/service/ResponseSender.php`)
+
+Sends the final `Response` of a successful request: the status code (anything outside 100-599 becomes 500), every header line with `replace` off, so that repeated headers such as `Set-Cookie` all survive, and the body.
+
+Before emitting, `send()` checks whether the headers were already sent, which happens when output escaped the guard: `TENT_OUTPUT_GUARD=off`, user code closing the guard's buffer, or code writing straight to the output. In that case the status and headers can no longer reach the client, so no status or header emitter is called (it would only raise PHP warnings), the body is still echoed and exactly one line is logged:
+
+| Level | Message |
+|-------|---------|
+| `warn` | `ResponseSender headers already sent (output started at <file>:<line>); status <code> and <n> headers dropped` |
+
+Control characters in `<file>` are escaped as in the guard's excerpt, `unknown location` replaces `<file>:<line>` when PHP reports no file, and header values are never logged. The class does not read the guard's mode: the line is independent of the guard's closed-buffer warning in `log` mode, and one request may write both. The `headers_sent` check and the two emitters are optional constructor parameters. The escaping duplicates `OutputGuard`'s on purpose, so that the guard keeps no load-time dependency.
+
 ### `Configuration` (`source/source/lib/Configuration.php`)
 
 Static rule registry. Rules are defined via `Configuration::buildRule()` in `docker_volumes/configuration/` (not version-controlled). Also exposes `Configuration::reset()` used in tests to clear rules between test cases.

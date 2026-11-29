@@ -172,13 +172,13 @@ docker compose run --rm frontend_dev npm test
 
 | Service | Image (L1) | `TENT_OUTPUT_GUARD` (L2) | Expected response |
 |---------|------------|--------------------------|-------------------|
-| `tent_harness` | production | unset (`discard`) | Body, status and headers identical to upstream; no `OutputGuard` log line. |
-| `tent_harness_log` | production | `log` | Identical to upstream; one `warn` byte-count line and one escaped `debug` excerpt line per request. |
-| `tent_harness_off` | production | `off` | The `echo` followed by the upstream body, status 200, upstream `Content-Type` and `Set-Cookie` lost; no warning in the body. |
+| `tent_harness` | production | unset (`discard`) | Body, status and headers identical to upstream; no `OutputGuard` or `ResponseSender` log line. |
+| `tent_harness_log` | production | `log` | Identical to upstream; one `warn` byte-count line and one escaped `debug` excerpt line per request; no `ResponseSender` log line. |
+| `tent_harness_off` | production | `off` | The `echo` followed by the upstream body, status 200, upstream `Content-Type` and `Set-Cookie` lost; no PHP warning in the body; one [`ResponseSender`](architecture.md#responsesender-sourcesourcelibserviceresponsesenderphp) `headers already sent` line per request, naming `SmokeOutputMiddleware.php`. Runs at `LOG_LEVEL=warn`, so that the line is written. |
 | `tent_harness_dev_off` | `dev_tent-base` (`display_errors` on) | `off` | Warning and `echo` in the body, `/status/404` answered as 200 (negative control). |
 | `tent_harness_dev_guard` | `dev_tent-base` | unset (`discard`) | Identical to upstream. |
 
-On the production services the warning must also reach stderr (once per request) and never stdout.
+On the production services the PHP warning must also reach stderr (once per request) and never stdout. `tent_harness` runs at `LOG_LEVEL=error`, which hides `warn` lines, so the absence of the `ResponseSender` line is really proven by `tent_harness_log`.
 
 Run it:
 
@@ -217,6 +217,9 @@ COMPOSE_FILE=docker-compose.yml:/path/to/mutation.yml make ci-harness ARCH=<arch
 | `TENT_HARNESS_EMIT: ""` on `tent_harness_dev_off` | `tent_harness_dev_off` readiness: no warning in the body. |
 | `TENT_HARNESS_EMIT: "warning"` on `tent_harness_dev_off` | Assertion `body contains 'tent smoke echo'`. |
 | `TENT_OUTPUT_GUARD: "discard"` on `tent_harness_log` | Assertion on the missing `OutputGuard` `warn` line. |
+| `LOG_LEVEL: error` on `tent_harness_off` | Assertion on the missing `ResponseSender` warning line. |
+| Mount a `ResponseSender.php` which always logs the warning on `tent_harness_log`, at `/var/www/html/lib/service/ResponseSender.php` | Assertion `no ResponseSender warning on stderr`. |
+| Mount a `ResponseSender.php` which logs `unknown location` as the origin on `tent_harness_off`, at the same path | Assertion `ResponseSender warning names SmokeOutputMiddleware.php:`. |
 
 `make ci-harness VERSION=0.0.0` must fail with the "run `make ci-verify-tent` first" message, without pulling anything.
 
