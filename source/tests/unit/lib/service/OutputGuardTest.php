@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Tent\Log\Logger;
 use Tent\Log\LoggerInstance;
 use Tent\Service\OutputGuard;
+use Tent\Service\ServerErrorResponder;
 use Tent\Tests\Support\Log\CapturingLoggerInstance;
 
 class OutputGuardTest extends TestCase
@@ -20,6 +21,10 @@ class OutputGuardTest extends TestCase
     private CapturingLoggerInstance $logger;
     private string|false $previousEnv;
     private int $level;
+    private array $registrations = [];
+    private array $iniCalls = [];
+    private array $responderCalls = [];
+    private array $fallbackLines = [];
 
     protected function setUp(): void
     {
@@ -67,8 +72,7 @@ class OutputGuardTest extends TestCase
     public function testUnknownValueDiscardsAndIsReportedOnlyOnce()
     {
         $this->expectOutputString('');
-        $this->setEnv('lgo');
-        $guard = OutputGuard::fromEnvironment();
+        $guard = $this->buildGuard(invalidValue: 'lgo');
 
         $guard->start();
         echo 'stray';
@@ -84,8 +88,7 @@ class OutputGuardTest extends TestCase
 
     public function testUnknownValueIsEscapedAndTruncated()
     {
-        $this->setEnv("a\nb" . str_repeat('c', 300));
-        $guard = OutputGuard::fromEnvironment();
+        $guard = $this->buildGuard(invalidValue: "a\nb" . str_repeat('c', 300));
 
         $guard->start();
         $guard->discard();
@@ -102,8 +105,7 @@ class OutputGuardTest extends TestCase
      */
     public function testValidValueIsNotReported(string $value)
     {
-        $this->setEnv($value);
-        $guard = OutputGuard::fromEnvironment();
+        $guard = $this->buildGuard($value);
 
         $guard->start();
         $guard->discard();
@@ -123,7 +125,7 @@ class OutputGuardTest extends TestCase
     public function testModeOffOpensNoBufferAndSwallowsNothing()
     {
         $this->expectOutputString('stray');
-        $guard = new OutputGuard(OutputGuard::MODE_OFF);
+        $guard = $this->buildGuard(OutputGuard::MODE_OFF);
 
         $guard->start();
         $this->assertSame($this->level, ob_get_level());
@@ -138,7 +140,7 @@ class OutputGuardTest extends TestCase
     public function testDiscardDropsTheContentAndRestoresTheBufferLevel()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard();
+        $guard = $this->buildGuard();
 
         $guard->start();
         $this->assertSame($this->level + 1, ob_get_level());
@@ -152,7 +154,7 @@ class OutputGuardTest extends TestCase
     public function testStartTwiceOpensASingleBuffer()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard();
+        $guard = $this->buildGuard();
 
         $guard->start();
         $guard->start();
@@ -166,7 +168,7 @@ class OutputGuardTest extends TestCase
     public function testModeLogReportsTheByteCountAndTheExcerpt()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         echo 'stray';
@@ -178,7 +180,7 @@ class OutputGuardTest extends TestCase
 
     public function testExcerptIsNotMarkedWhenItHoldsTheWholeOutput()
     {
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         echo str_repeat('a', 200);
@@ -190,7 +192,7 @@ class OutputGuardTest extends TestCase
     public function testExcerptIsCappedAndMarkedAsTruncated()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         echo str_repeat('a', 200) . 'b';
@@ -205,7 +207,7 @@ class OutputGuardTest extends TestCase
     public function testExcerptEscapesControlCharacters()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         echo "a\nb\rc\td\x00e\x1Bf\x7Fg";
@@ -226,7 +228,7 @@ class OutputGuardTest extends TestCase
     public function testSilentModesWriteNoLogLine(string $mode, string $output)
     {
         $this->expectOutputString($output);
-        $guard = new OutputGuard($mode);
+        $guard = $this->buildGuard($mode);
 
         $guard->start();
         echo 'stray';
@@ -250,7 +252,7 @@ class OutputGuardTest extends TestCase
     public function testEmptyBufferWritesNoLogLine(string $mode)
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard($mode);
+        $guard = $this->buildGuard($mode);
 
         $guard->start();
         $guard->discard();
@@ -262,7 +264,7 @@ class OutputGuardTest extends TestCase
     public function testSecondDiscardDoesNothing()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         echo 'stray';
@@ -275,7 +277,7 @@ class OutputGuardTest extends TestCase
 
     public function testDiscardWithoutStartTouchesNoBuffer()
     {
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->discard();
 
@@ -286,7 +288,7 @@ class OutputGuardTest extends TestCase
     public function testCaptureDropsEveryChunkAndKeepsOnlyTheExcerpt()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
         $guard->start();
 
         $results = [
@@ -304,7 +306,7 @@ class OutputGuardTest extends TestCase
     public function testOutputLargerThanTheChunkSizeIsCountedAndDropped()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         for ($i = 0; $i < 3; $i++) {
@@ -324,7 +326,7 @@ class OutputGuardTest extends TestCase
     public function testNestedBuffersAreUnwoundAndCounted()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         echo 'one,';
@@ -341,7 +343,7 @@ class OutputGuardTest extends TestCase
     public function testBufferOpenedBeforeStartSurvivesDiscard()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard();
+        $guard = $this->buildGuard();
 
         ob_start();
         echo 'before';
@@ -356,7 +358,7 @@ class OutputGuardTest extends TestCase
     public function testBufferClosedByUserCodeIsReportedAndNoOtherBufferIsTouched()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         ob_start();
         echo 'before';
@@ -372,7 +374,7 @@ class OutputGuardTest extends TestCase
     public function testBufferClosedByUserCodeIsNotReportedInModeDiscard()
     {
         $this->expectOutputString('');
-        $guard = new OutputGuard();
+        $guard = $this->buildGuard();
 
         $guard->start();
         ob_end_clean();
@@ -385,7 +387,7 @@ class OutputGuardTest extends TestCase
     public function testDiscardAfterCloseKeepsLaterOutputAndBuffers()
     {
         $this->expectOutputString('partial body');
-        $guard = new OutputGuard(OutputGuard::MODE_LOG);
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
 
         $guard->start();
         $guard->discard();
@@ -397,6 +399,177 @@ class OutputGuardTest extends TestCase
         $this->assertSame($this->level + 1, ob_get_level());
         $this->assertSame('later', ob_get_clean());
         $this->assertSame([], $this->logger->lines);
+    }
+
+    /**
+     * @dataProvider guardingModeProvider
+     */
+    public function testStartRegistersOneShutdownHandlerAndHidesErrors(string $mode)
+    {
+        $guard = $this->buildGuard($mode);
+
+        $guard->start();
+        $guard->discard();
+
+        $this->assertCount(1, $this->registrations);
+        $this->assertIsCallable($this->registrations[0]);
+        $this->assertSame([['display_errors', '0']], $this->iniCalls);
+    }
+
+    public function guardingModeProvider(): array
+    {
+        return [
+            'discard' => [OutputGuard::MODE_DISCARD],
+            'log' => [OutputGuard::MODE_LOG],
+        ];
+    }
+
+    /**
+     * @dataProvider disabledLogErrorsProvider
+     */
+    public function testStartTurnsErrorLoggingOnWhenItWasOff(string $mode, string $logErrors)
+    {
+        $guard = $this->buildGuard($mode, logErrors: $logErrors);
+
+        $guard->start();
+        $guard->discard();
+
+        $this->assertSame([['display_errors', '0'], ['log_errors', '1']], $this->iniCalls);
+    }
+
+    public function disabledLogErrorsProvider(): array
+    {
+        return [
+            'discard, empty' => [OutputGuard::MODE_DISCARD, ''],
+            'discard, zero' => [OutputGuard::MODE_DISCARD, '0'],
+            'log, empty' => [OutputGuard::MODE_LOG, ''],
+            'log, zero' => [OutputGuard::MODE_LOG, '0'],
+        ];
+    }
+
+    /**
+     * @dataProvider enabledLogErrorsProvider
+     */
+    public function testStartKeepsErrorLoggingWhenItWasOn(string $mode, string $logErrors)
+    {
+        $guard = $this->buildGuard($mode, logErrors: $logErrors);
+
+        $guard->start();
+        $guard->discard();
+
+        $this->assertSame([['display_errors', '0']], $this->iniCalls);
+    }
+
+    public function enabledLogErrorsProvider(): array
+    {
+        return [
+            'discard, one' => [OutputGuard::MODE_DISCARD, '1'],
+            'discard, On' => [OutputGuard::MODE_DISCARD, 'On'],
+            'log, one' => [OutputGuard::MODE_LOG, '1'],
+            'log, On' => [OutputGuard::MODE_LOG, 'On'],
+        ];
+    }
+
+    public function testStartTwiceRegistersASingleShutdownHandler()
+    {
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        $guard->start();
+        $level = ob_get_level();
+        $guard->discard();
+
+        $this->assertSame($this->level + 1, $level);
+        $this->assertCount(1, $this->registrations);
+        $this->assertSame([['display_errors', '0']], $this->iniCalls);
+    }
+
+    public function testModeOffRegistersNothingAndKeepsTheIniSettings()
+    {
+        $guard = $this->buildGuard(OutputGuard::MODE_OFF, logErrors: '0');
+
+        $guard->start();
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame([], $this->registrations);
+        $this->assertSame([], $this->iniCalls);
+    }
+
+    public function testStrayOutputGoesToTheFallbackSinkWhenLoggerIsNotLoaded()
+    {
+        $this->expectOutputString('');
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG, loggerAvailable: false);
+
+        $guard->start();
+        echo 'stray';
+        $guard->discard();
+
+        $this->assertSame(
+            [
+                '[WARN] OutputGuard discarded 5 bytes of stray output before the response was sent',
+                '[DEBUG] OutputGuard stray output excerpt: stray',
+            ],
+            $this->fallbackLines
+        );
+        $this->assertSame([], $this->logger->lines);
+    }
+
+    public function testEarlyCloseAndUnknownValueGoToTheFallbackSinkWhenLoggerIsNotLoaded()
+    {
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG, invalidValue: 'lgo', loggerAvailable: false);
+
+        $guard->start();
+        ob_end_clean();
+        $guard->discard();
+
+        $this->assertSame(
+            [
+                '[WARN] ' . self::EARLY_CLOSE_LINE,
+                "[WARN] unknown TENT_OUTPUT_GUARD value 'lgo', using discard",
+            ],
+            $this->fallbackLines
+        );
+        $this->assertSame([], $this->logger->lines);
+    }
+
+    private function buildGuard(
+        string $mode = OutputGuard::MODE_DISCARD,
+        ?string $invalidValue = null,
+        string $logErrors = '1',
+        bool $loggerAvailable = true
+    ): OutputGuard {
+        return new OutputGuard(
+            $mode,
+            $invalidValue,
+            shutdownRegistrar: function (callable $handler): void {
+                $this->registrations[] = $handler;
+            },
+            iniGet: fn (string $name): string => $name === 'log_errors' ? $logErrors : '',
+            iniSet: function (string $name, string $value): void {
+                $this->iniCalls[] = [$name, $value];
+            },
+            headersSent: fn (): bool => false,
+            responder: $this->buildResponder(),
+            loggerAvailable: fn (): bool => $loggerAvailable,
+            fallbackLog: function (string $line): void {
+                $this->fallbackLines[] = $line;
+            }
+        );
+    }
+
+    private function buildResponder(): ServerErrorResponder
+    {
+        return new ServerErrorResponder(
+            function (): void {
+                $this->responderCalls[] = ['remove'];
+            },
+            function (int $code): void {
+                $this->responderCalls[] = ['status', $code];
+            },
+            function (string $line): void {
+                $this->responderCalls[] = ['header', $line];
+            }
+        );
     }
 
     private function discardedLines(int $bytes, string $excerpt): array

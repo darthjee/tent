@@ -7,6 +7,7 @@ use Tent\Service\RequestProcessor;
 use Tent\Service\ResponseSender;
 
 // Loaded and started first: nothing may reach the client before the headers.
+require_once __DIR__ . '/lib/service/ServerErrorResponder.php';
 require_once __DIR__ . '/lib/service/OutputGuard.php';
 
 $guard = OutputGuard::fromEnvironment();
