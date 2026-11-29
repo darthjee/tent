@@ -7,6 +7,10 @@
 # dropped status and headers are logged, naming where the output started, and
 # that the guarded production services log no such warning.
 #
+# Before any service starts, it also proves that the image under test ships no
+# harness code, and reads the body of the server error response from it (and from
+# the working tree, for the dev services).
+#
 # Usage: make harness ARCH=<host arch>   (build the verify tag, then run)
 #        make ci-harness ARCH=<arch>     (run against an existing verify tag)
 #
@@ -78,6 +82,10 @@ SERVICE=""
 REQUEST_PATH=""
 RESPONSE=""
 CHECKS=0
+
+# Bodies of the server error response, read from the code under test at run time.
+SERVER_ERROR_BODY="$TMP/server_error.body"
+SERVER_ERROR_DEV_BODY="$TMP/server_error.dev.body"
 
 # --- Lifecycle ---------------------------------------------------------------
 
@@ -180,9 +188,10 @@ group_by_name() {
 
 # --- Reporting ---------------------------------------------------------------
 
+# REQUEST_PATH is empty for the checks which send no request.
 pass() {
   CHECKS=$((CHECKS + 1))
-  echo "PASS ${SERVICE} ${REQUEST_PATH} $1"
+  echo "PASS ${SERVICE}${REQUEST_PATH:+ ${REQUEST_PATH}} $1"
 }
 
 dev_service_note() {
@@ -202,19 +211,53 @@ fail() {
   set +e
   {
     echo
-    echo "FAIL ${SERVICE} ${REQUEST_PATH} ${check}"
+    echo "FAIL ${SERVICE}${REQUEST_PATH:+ ${REQUEST_PATH}} ${check}"
     dev_service_note
     [[ -z "$detail" ]] || printf '%s\n' "$detail"
-    echo "--- request: GET http://${SERVICE}${REQUEST_PATH}"
-    echo "--- received headers"
-    cat "${RESPONSE}.headers"
-    echo "--- received body"
-    cat "${RESPONSE}.body"
-    echo
-    echo "--- stderr of ${SERVICE}"
-    stderr_log "$SERVICE"
+    if [[ -n "$REQUEST_PATH" ]]; then
+      echo "--- request: GET http://${SERVICE}${REQUEST_PATH}"
+      echo "--- received headers"
+      cat "${RESPONSE}.headers"
+      echo "--- received body"
+      cat "${RESPONSE}.body"
+      echo
+      echo "--- stderr of ${SERVICE}"
+      stderr_log "$SERVICE"
+    fi
   } >"$TMP/evidence" 2>&1
   exit 1
+}
+
+# --- Image checks ------------------------------------------------------------
+
+# The image under test must ship no harness code: the harness middleware is a
+# crash switch. No configuration is mounted, so only what ships is inspected.
+check_image_is_clean() {
+  local check="no harness code" status=0 found
+
+  found="$(docker run --rm --entrypoint sh "$IMAGE" \
+    -c 'grep -rl "namespace Harness" /var/www/html' </dev/null 2>&1)" || status=$?
+
+  # grep exits 1 when nothing matches; any other failure proves nothing.
+  case "$status" in
+    0) fail "$check" "the image ships harness code:"$'\n'"${found}" ;;
+    1) pass "$check" ;;
+    *) fail "$check" "the image could not be inspected (exit ${status}):"$'\n'"${found}" ;;
+  esac
+}
+
+# read_fixture <out_file> <responder_file> <php_command...>
+# Writes ServerErrorResponder::BODY, byte exact, as declared by <responder_file>
+# inside the container <php_command> runs. The constant is read, never the output
+# of respond(), so that a responder printing anything else differs from it.
+read_fixture() {
+  local out="$1" responder="$2" check="server error fixture read"
+  shift 2
+
+  "$@" -r "require '${responder}'; echo Tent\\Service\\ServerErrorResponder::BODY;" \
+    </dev/null >"$out" 2>"$out.err" || fail "$check" "$(cat "$out.err" "$out")"
+  [[ -s "$out" ]] || fail "$check" "${responder} gave an empty body"$'\n'"$(cat "$out.err")"
+  pass "$check"
 }
 
 # --- Readiness ---------------------------------------------------------------
@@ -500,6 +543,17 @@ check_service() {
 # --- Run ---------------------------------------------------------------------
 
 echo "Testing ${IMAGE}"
+
+SERVICE=image
+check_image_is_clean
+read_fixture "$SERVER_ERROR_BODY" /var/www/html/lib/service/ServerErrorResponder.php \
+  docker run --rm --entrypoint php "$IMAGE"
+
+# The dev services run the working tree's source, so their expected body is read
+# from it. Compose keeps their image tag in one place.
+SERVICE=tent_harness_dev_guard
+read_fixture "$SERVER_ERROR_DEV_BODY" /home/app/app/source/lib/service/ServerErrorResponder.php \
+  "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint php tent_harness_dev_guard
 
 # shellcheck disable=SC2086 # the service list is split on purpose
 "${COMPOSE[@]}" up -d "$UPSTREAM_SERVICE" $TENT_SERVICES
