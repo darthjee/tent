@@ -238,7 +238,7 @@ The head is status `203`, `Content-Type: text/plain` (received as `text/plain;ch
 | Service | Asserted on each partial trigger |
 |---------|----------------------------------|
 | `tent_harness` | The untouched response (below). On stderr, one guard error line ending in `headers already sent, response left as is`, and neither the marker nor the leak token on any `OutputGuard` line. PHP's own `PHP Fatal error` line is present when PHP raises an error; for `flush-swallow` and `flush-exit`, no new line carries the marker. No `ResponseSender` line, which `LOG_LEVEL=error` would hide anyway: `tent_harness_log` is what proves it. |
-| `tent_harness_log` | The untouched response. On stderr, the same guard error line, without marker or leak token. When PHP raises an error, an `OutputGuard failure message:` `debug` line carrying the leak token. The discarded-bytes `warn` line counts 16 bytes (the stray `echo`), or 41 for `flush-swallow` and `flush-exit` (the marker too), and is absent for `flush-oom`. For `stream-`, no `buffer was closed before the response was sent` warning. No `ResponseSender` line. |
+| `tent_harness_log` | The untouched response. On stderr, the same guard error line, without marker or leak token. When PHP raises an error, an `OutputGuard failure message:` `debug` line carrying the leak token. The discarded-bytes `warn` line counts 16 bytes (the stray `echo`), or 41 for `flush-swallow` and `flush-exit` (the marker too), and is absent for `flush-oom`. One `buffer was closed before the response was sent` warning for every `stream-` trigger, none for any `flush-` trigger. No `ResponseSender` line. |
 | `tent_harness_dev_guard` | The untouched response only. |
 
 An untouched response means:
@@ -250,10 +250,10 @@ An untouched response means:
 
 The guard error line is the one of the [failure triggers](#failure-paths) with `headers already sent, response left as is` instead of `answered 500`. For `flush-swallow` and `flush-exit` it therefore says that the request ended before the response was sent, although the head was sent. Each request is followed by the same `service still healthy` check.
 
-Two assertions on `tent_harness_log` describe current behaviour:
+Two of the warnings asserted on `tent_harness_log` depend on how the guard's buffer went away:
 
 - After an out of memory error PHP removes the output buffers itself, without handing their content to the guard, so `flush-oom` has no discarded bytes to report. `stream-oom` reports them, as the guard received them when the trigger ended its buffer.
-- The failure path does not report a buffer closed early. [Issue #352](https://github.com/darthjee/tent/issues/352) changes that, and with it `no early-close warning on the failure path (#352)`. As `OutputGuard::closeBuffers()` returns after reporting an early close, without reporting the discarded bytes, the `stream-` discard assertion may need to change as well.
+- The `stream-` triggers end the guard's buffer before failing, so the guard reports it as closed early. On `flush-` the buffer is still in place or, for `flush-oom`, was wiped by PHP, so that warning would be a false positive.
 
 The guard-off services allow no partial trigger: with the guard off, the stray `echo` sends the headers before a trigger can set its own.
 
@@ -349,7 +349,10 @@ The rows below cover the partial responses. Mounted variants follow the same pat
 | Mount a `SmokeOutputMiddleware.php` whose `stream-` family leaves the buffers open on `tent_harness` | Assertion `body is exactly what the trigger sent`, on `stream-exception` (empty body). |
 | Mount a `SmokeOutputMiddleware.php` whose `stream-` family prints the marker after the flush on `tent_harness` | Assertion `no marker in body`, on `stream-exception`. |
 | Mount a `SmokeOutputMiddleware.php` whose `flush-` family ends the buffers and echoes before its head on `tent_harness_dev_guard` | `tent_harness_dev_guard /__harness/fail/flush-exception status 203` (`200` received). |
-| Mount an `OutputGuard.php` whose failure path reports the early close on `tent_harness_log` | Assertion `no early-close warning on the failure path (#352)`, on `stream-exception`. |
+| Mount an `OutputGuard.php` whose failure path never reports the early close (the one of commit `fb1bff5`) on `tent_harness_log` | Assertion `early-close warning on the failure path: one new stderr line: OutputGuard buffer was closed before the response was sent`, on `stream-exception`. |
+| Mount an `OutputGuard.php` which suppresses the early close after an out of memory error on `tent_harness_log` | The same assertion, on `stream-oom`. |
+| Mount an `OutputGuard.php` whose failure path reports the early close whenever the buffer is gone, whoever ended it, on `tent_harness_log` | Assertion `no early-close warning while the guard's buffer is in place`, on `flush-oom`. |
+| Mount an `OutputGuard.php` whose failure path reports the early close with the buffer still in place on `tent_harness_log` | The same assertion, on `flush-exception`. |
 | Mount an `OutputGuard.php` which also reports zero discarded bytes on `tent_harness_log` | Assertion `no discard warning after an out of memory error`, on `flush-oom`. |
 
 An image shipping harness code must fail `image no harness code`. Build a throwaway image from the verify tag which copies `SmokeOutputMiddleware.php` into `/var/www/html/configuration/`, tag it `darthjee/tent:<name>-verify-<arch>`, run `make ci-harness VERSION=<name> ARCH=<arch>` and remove it afterwards.
