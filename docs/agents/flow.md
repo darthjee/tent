@@ -25,7 +25,7 @@ HTTP Request
 
 ### 2. Bootstrap (`index.php`)
 
-- Requires `OutputGuard` and starts it, so that nothing printed before the response is sent reaches the client (see `TENT_OUTPUT_GUARD` in [architecture.md](architecture.md#key-components))
+- Requires `ServerErrorResponder` and `OutputGuard` and starts the guard, so that nothing printed before the response is sent reaches the client, and registers its shutdown handler for failed requests (see `TENT_OUTPUT_GUARD` in [architecture.md](architecture.md#key-components))
 - Includes `loader.php` (registers all classes via `require_once`)
 - Loads user-defined rules from `docker_volumes/configuration/`
 - Calls `RequestProcessor::handleRequest()`
@@ -61,7 +61,11 @@ Each middleware's `processResponse(Response)` is called in forward order. A midd
 
 ### 7. HTTP response
 
-`index.php` calls `OutputGuard::discard()` to drop any stray output, then the final `Response` object is serialised and sent to the client by `ResponseSender`.
+`index.php` calls `OutputGuard::discard()` to drop any stray output and mark the request as completed, then the final `Response` object is serialised and sent to the client by `ResponseSender`.
+
+### Failed requests
+
+When a request ends before `discard()` (an uncaught `Throwable`, a fatal error such as a timeout or out of memory, `exit()`), nothing catches it: `index.php` has no `try`/`finally`. In the `log` and `discard` modes, the guard's shutdown handler then drops the buffered output, has `ServerErrorResponder` answer a `500 Internal Server Error` with `Cache-Control: no-store` (if the headers are still unsent) and logs the failure. A fatal error after `discard()` is handled the same way, without the buffer work. With `TENT_OUTPUT_GUARD=off`, failures are left to PHP.
 
 ---
 
