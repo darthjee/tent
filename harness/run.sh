@@ -910,6 +910,13 @@ check_partial_failure_log() {
       ;;
     tent_harness_log)
       expect_stderr_lines_lack "no leak in guard error lines" "$GUARD_ERROR_PREFIX" "$MARKER" "$token"
+      if [[ "$family" == stream ]]; then
+        # Today's behaviour: the failure path does not report that the buffer was
+        # closed early. Issue #352 flips this check. It comes before the discard
+        # warning, so that a change here is named by this check.
+        expect_no_new_stderr_line "no early-close warning on the failure path (#352)" \
+          "$GUARD_EARLY_CLOSE_TEXT"
+      fi
       if raises_php_error "$kind"; then
         expect_new_stderr_line "$GUARD_MESSAGE_LINE"
         expect_failure_message "$token"
@@ -931,12 +938,6 @@ check_partial_failure_log() {
           expect_new_stderr_line "$GUARD_WARN_LINE"
           ;;
       esac
-      if [[ "$family" == stream ]]; then
-        # Today's behaviour: the failure path does not report that the buffer was
-        # closed early. Issue #352 flips this check.
-        expect_no_new_stderr_line "no early-close warning on the failure path (#352)" \
-          "$GUARD_EARLY_CLOSE_TEXT"
-      fi
       ;;
   esac
 
