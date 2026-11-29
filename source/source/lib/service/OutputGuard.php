@@ -13,11 +13,14 @@ use Tent\Log\Logger;
  * ahead of the headers. Only the number of discarded bytes and a short excerpt
  * of the content are kept, which bounds the memory used whatever the volume.
  *
- * In modes log and discard it also prepares the failure path: it turns
+ * In modes log and discard it also handles request failures: it turns
  * `display_errors` off, so that error texts never reach the client, turns
  * `log_errors` on when it was off, so that diagnostics are not lost, and
- * registers a shutdown handler. The failure response itself is delegated to
- * ServerErrorResponder: the guard never touches the status code or the headers.
+ * registers a shutdown handler. discard() marks the request as completed; when
+ * the script ends without it, or with a fatal error, the handler drops the
+ * buffered output, answers a 500 if the headers are still unsent and logs the
+ * failure. The failure response itself is delegated to ServerErrorResponder:
+ * the guard never touches the status code or the headers.
  *
  * This file is required before `loader.php`, therefore it must not depend on any
  * other class at load time. ServerErrorResponder must be required before a guard
@@ -57,6 +60,28 @@ final class OutputGuard
     private const RESERVE_BYTES = 32768;
 
     /**
+     * @var int Bitmask of the error types that make a request fail.
+     */
+    private const FATAL_ERRORS = E_ERROR
+        | E_PARSE
+        | E_CORE_ERROR
+        | E_COMPILE_ERROR
+        | E_USER_ERROR
+        | E_RECOVERABLE_ERROR;
+
+    /**
+     * @var array<int, string> Names of the error types in FATAL_ERRORS, as logged.
+     */
+    private const FATAL_ERROR_NAMES = [
+        E_ERROR => 'E_ERROR',
+        E_PARSE => 'E_PARSE',
+        E_CORE_ERROR => 'E_CORE_ERROR',
+        E_COMPILE_ERROR => 'E_COMPILE_ERROR',
+        E_USER_ERROR => 'E_USER_ERROR',
+        E_RECOVERABLE_ERROR => 'E_RECOVERABLE_ERROR',
+    ];
+
+    /**
      * @var string One of the MODE_* constants.
      */
     private string $mode;
@@ -75,6 +100,16 @@ final class OutputGuard
      * @var bool Whether the guard has already discarded its buffer.
      */
     private bool $closed = false;
+
+    /**
+     * @var bool Whether discard() has run to its end, marking the request as completed.
+     */
+    private bool $completed = false;
+
+    /**
+     * @var bool Whether the shutdown handler has already run.
+     */
+    private bool $shutdownHandled = false;
 
     /**
      * @var int Output buffering level found before the guard opened its buffer.
@@ -139,7 +174,7 @@ final class OutputGuard
      *
      * @param string                    $mode              One of the MODE_* constants.
      * @param string|null               $invalidValue      Unrecognised configuration value to be
-     *                                                     reported by discard().
+     *                                                     reported to the log.
      * @param callable|null             $shutdownRegistrar Callable receiving `(callable $handler)`.
      *                                                     Defaults to `register_shutdown_function()`.
      * @param callable|null             $iniGet            Callable receiving `(string $name)`.
@@ -253,7 +288,8 @@ final class OutputGuard
     }
 
     /**
-     * Unwinds every buffer down to the base level and drops the content.
+     * Unwinds every buffer down to the base level, drops the content and marks the
+     * request as completed. Must only be called when the request has succeeded.
      *
      * Safe to call more than once: only the first call touches the buffers.
      *
@@ -267,38 +303,77 @@ final class OutputGuard
         }
 
         $this->reportInvalidValue();
+        // Set last: a failure in the steps above must still be handled as a failed request.
+        $this->completed = true;
     }
 
     /**
      * Shutdown handler registered by start().
+     *
+     * The request failed when discard() was never reached, or when the last error
+     * is a fatal one. In that case any output still buffered is dropped, a 500 is
+     * answered unless the headers were already sent, and the failure is logged.
+     *
+     * Does nothing in mode off, when the guard never started or when already run.
+     * It may run right after an out of memory error, so it allocates as little as
+     * possible.
      *
      * @param array|null $lastError Result of `error_get_last()`.
      * @return void
      */
     public function handleShutdown(?array $lastError): void
     {
+        $this->reserve = null;
+
+        if ($this->mode === self::MODE_OFF || !$this->started || $this->shutdownHandled) {
+            return;
+        }
+        $this->shutdownHandled = true;
+
+        $fatal = $lastError !== null && ($lastError['type'] & self::FATAL_ERRORS) !== 0;
+        if ($this->completed && !$fatal) {
+            return;
+        }
+
+        if (!$this->completed) {
+            $this->closed = true;
+            $this->closeBuffers(false);
+            $this->reportInvalidValue();
+        }
+
+        $headersSent = ($this->headersSent)();
+        if (!$headersSent) {
+            $this->responder->respond();
+        }
+
+        $this->reportFailure($fatal ? $lastError : null, $headersSent);
     }
 
     /**
-     * Closes the guard's buffer, along with any buffer opened above it.
+     * Closes the guard's buffer, along with any buffer opened above it, and
+     * reports the output dropped.
      *
+     * @param boolean $reportEarlyClose Whether finding the buffer already closed is reported. The
+     *                                  failure path disables it, as PHP wipes every buffer itself
+     *                                  after an out of memory error.
      * @return void
      */
-    private function closeBuffers(): void
+    private function closeBuffers(bool $reportEarlyClose = true): void
     {
-        if (ob_get_level() <= $this->baseLevel) {
+        if (ob_get_level() > $this->baseLevel) {
+            while (ob_get_level() > $this->baseLevel + 1) {
+                // A non-removable buffer cannot be unwound; stop instead of looping forever.
+                if (!ob_end_flush()) {
+                    break;
+                }
+            }
+
+            ob_end_clean();
+        } elseif ($reportEarlyClose) {
             $this->reportEarlyClose();
             return;
         }
 
-        while (ob_get_level() > $this->baseLevel + 1) {
-            // A non-removable buffer cannot be unwound; stop instead of looping forever.
-            if (!ob_end_flush()) {
-                break;
-            }
-        }
-
-        ob_end_clean();
         $this->reportDiscarded();
     }
 
@@ -332,13 +407,44 @@ final class OutputGuard
             return;
         }
 
-        $suffix = $this->discardedBytes > self::EXCERPT_BYTES ? '…(truncated)' : '';
-
         $this->log(
             'warn',
             "OutputGuard discarded {$this->discardedBytes} bytes of stray output before the response was sent"
         );
-        $this->log('debug', 'OutputGuard stray output excerpt: ' . $this->escape($this->excerpt) . $suffix);
+        $this->log(
+            'debug',
+            'OutputGuard stray output excerpt: ' . $this->escape($this->excerpt)
+                . $this->truncationSuffix($this->discardedBytes)
+        );
+    }
+
+    /**
+     * Logs a failed request.
+     *
+     * The error message may hold sensitive data, therefore it is only logged at debug level.
+     *
+     * @param array|null $error       Fatal error that ended the request, if any.
+     * @param boolean    $headersSent Whether the headers were already sent, preventing the 500.
+     * @return void
+     */
+    private function reportFailure(?array $error, bool $headersSent): void
+    {
+        $outcome = $headersSent ? 'headers already sent, response left as is' : 'answered 500';
+
+        if ($error === null) {
+            $this->log('error', "OutputGuard request ended before the response was sent; {$outcome}");
+            return;
+        }
+
+        $type = self::FATAL_ERROR_NAMES[$error['type']];
+        $location = $this->escape($error['file']) . ':' . $error['line'];
+
+        $this->log('error', "OutputGuard request failed: {$type} in {$location}; {$outcome}");
+        $this->log(
+            'debug',
+            'OutputGuard failure message: ' . $this->escape(substr($error['message'], 0, self::EXCERPT_BYTES))
+                . $this->truncationSuffix(strlen($error['message']))
+        );
     }
 
     /**
@@ -373,6 +479,17 @@ final class OutputGuard
         }
 
         ($this->fallbackLog)('[' . strtoupper($level) . '] ' . $message);
+    }
+
+    /**
+     * Returns the marker appended to an excerpt of a content too long to be kept whole.
+     *
+     * @param integer $length Length in bytes of the whole content.
+     * @return string
+     */
+    private function truncationSuffix(int $length): string
+    {
+        return $length > self::EXCERPT_BYTES ? '…(truncated)' : '';
     }
 
     /**

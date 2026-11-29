@@ -18,6 +18,23 @@ class OutputGuardTest extends TestCase
     private const EARLY_CLOSE_LINE = 'OutputGuard buffer was closed before the response was sent; '
         . 'stray output may have reached the client';
 
+    private const SERVER_ERROR_CALLS = [
+        ['remove'],
+        ['status', 500],
+        ['header', 'Content-Type: text/plain'],
+        ['header', 'Cache-Control: no-store'],
+    ];
+
+    private const ENDED_ANSWERED_LINE = 'OutputGuard request ended before the response was sent; answered 500';
+
+    private const ENDED_SENT_LINE = 'OutputGuard request ended before the response was sent; '
+        . 'headers already sent, response left as is';
+
+    private const FAILED_ANSWERED_LINE = 'OutputGuard request failed: E_ERROR in /app/file.php:12; answered 500';
+
+    private const FAILED_SENT_LINE = 'OutputGuard request failed: E_ERROR in /app/file.php:12; '
+        . 'headers already sent, response left as is';
+
     private CapturingLoggerInstance $logger;
     private string|false $previousEnv;
     private int $level;
@@ -532,11 +549,432 @@ class OutputGuardTest extends TestCase
         $this->assertSame([], $this->logger->lines);
     }
 
+    public function testRegisteredHandlerAnswersAnUncompletedRequest()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        error_clear_last();
+        ($this->registrations[0])();
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame(self::SERVER_ERROR_CALLS, $this->responderCalls);
+        $this->assertSame([['error', self::ENDED_ANSWERED_LINE]], $this->logger->lines);
+    }
+
+    /**
+     * @dataProvider successErrorProvider
+     */
+    public function testCompletedRequestWithoutFatalErrorIsLeftAlone(string $mode, ?int $type)
+    {
+        $this->expectOutputString('body');
+        $guard = $this->buildGuard($mode);
+
+        $guard->start();
+        $guard->discard();
+        echo 'body';
+        $guard->handleShutdown($type === null ? null : $this->lastError($type));
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame([], $this->responderCalls);
+        $this->assertSame([], $this->logger->lines);
+    }
+
+    public function successErrorProvider(): array
+    {
+        return [
+            'discard, no error' => [OutputGuard::MODE_DISCARD, null],
+            'discard, warning' => [OutputGuard::MODE_DISCARD, E_WARNING],
+            'log, no error' => [OutputGuard::MODE_LOG, null],
+            'log, warning' => [OutputGuard::MODE_LOG, E_WARNING],
+            'log, notice' => [OutputGuard::MODE_LOG, E_NOTICE],
+            'log, deprecation' => [OutputGuard::MODE_LOG, E_DEPRECATED],
+            'log, user warning' => [OutputGuard::MODE_LOG, E_USER_WARNING],
+        ];
+    }
+
+    public function testCompletedRequestWithFatalErrorIsAnsweredWithAServerError()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        $guard->discard();
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame(self::SERVER_ERROR_CALLS, $this->responderCalls);
+        $this->assertSame(
+            [['error', self::FAILED_ANSWERED_LINE], ['debug', 'OutputGuard failure message: boom']],
+            $this->logger->lines
+        );
+    }
+
+    public function testCompletedRequestWithFatalErrorAndSentHeadersIsOnlyLogged()
+    {
+        $this->expectOutputString('');
+        $guard = $this->buildGuard(headersSent: true);
+
+        $guard->start();
+        $guard->discard();
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame([], $this->responderCalls);
+        $this->assertSame(
+            [['error', self::FAILED_SENT_LINE], ['debug', 'OutputGuard failure message: boom']],
+            $this->logger->lines
+        );
+    }
+
+    public function testCompletedRequestWithFatalErrorKeepsBuffersOpenedAfterDiscard()
+    {
+        $this->expectOutputString('');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        $guard->discard();
+        ob_start();
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame($this->level + 1, ob_get_level());
+        $this->assertSame('Internal Server Error', ob_get_clean());
+    }
+
+    /**
+     * @dataProvider uncompletedErrorProvider
+     */
+    public function testUncompletedRequestWithoutFatalErrorIsAnsweredWithAServerError(?int $type)
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        $guard->handleShutdown($type === null ? null : $this->lastError($type));
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame(self::SERVER_ERROR_CALLS, $this->responderCalls);
+        $this->assertSame([['error', self::ENDED_ANSWERED_LINE]], $this->logger->lines);
+    }
+
+    public function uncompletedErrorProvider(): array
+    {
+        return [
+            'no error' => [null],
+            'leftover warning' => [E_WARNING],
+        ];
+    }
+
+    /**
+     * @dataProvider fatalErrorProvider
+     */
+    public function testFatalErrorTypeIsNamedInTheLog(int $type, string $name)
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        $guard->handleShutdown($this->lastError($type));
+
+        $this->assertSame(
+            [
+                ['error', "OutputGuard request failed: {$name} in /app/file.php:12; answered 500"],
+                ['debug', 'OutputGuard failure message: boom'],
+            ],
+            $this->logger->lines
+        );
+    }
+
+    public function fatalErrorProvider(): array
+    {
+        return [
+            'E_ERROR' => [E_ERROR, 'E_ERROR'],
+            'E_PARSE' => [E_PARSE, 'E_PARSE'],
+            'E_CORE_ERROR' => [E_CORE_ERROR, 'E_CORE_ERROR'],
+            'E_COMPILE_ERROR' => [E_COMPILE_ERROR, 'E_COMPILE_ERROR'],
+            'E_USER_ERROR' => [E_USER_ERROR, 'E_USER_ERROR'],
+            'E_RECOVERABLE_ERROR' => [E_RECOVERABLE_ERROR, 'E_RECOVERABLE_ERROR'],
+        ];
+    }
+
+    public function testFailureMessageIsEscapedTruncatedAndKeptOutOfTheErrorLine()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+        $error = $this->lastError(E_ERROR, "Uncaught Exception: secret\n" . str_repeat('a', 300), "/app/a\nb.php");
+
+        $guard->start();
+        $guard->handleShutdown($error);
+
+        $this->assertSame(
+            [
+                ['error', 'OutputGuard request failed: E_ERROR in /app/a\nb.php:12; answered 500'],
+                [
+                    'debug',
+                    'OutputGuard failure message: Uncaught Exception: secret\n'
+                        . str_repeat('a', 173) . '…(truncated)',
+                ],
+            ],
+            $this->logger->lines
+        );
+    }
+
+    public function testFailureMessageIsNotMarkedWhenItIsLoggedWhole()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        $guard->handleShutdown($this->lastError(E_ERROR, str_repeat('a', 200)));
+
+        $this->assertSame(
+            ['debug', 'OutputGuard failure message: ' . str_repeat('a', 200)],
+            $this->logger->lines[1]
+        );
+    }
+
+    /**
+     * @dataProvider sentHeadersProvider
+     */
+    public function testUncompletedRequestWithSentHeadersIsOnlyLogged(?int $type, array $lines)
+    {
+        $this->expectOutputString('');
+        $guard = $this->buildGuard(headersSent: true);
+
+        $guard->start();
+        echo 'stray';
+        $guard->handleShutdown($type === null ? null : $this->lastError($type));
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame([], $this->responderCalls);
+        $this->assertSame($lines, $this->logger->lines);
+    }
+
+    public function sentHeadersProvider(): array
+    {
+        return [
+            'no error' => [null, [['error', self::ENDED_SENT_LINE]]],
+            'fatal error' => [
+                E_ERROR,
+                [['error', self::FAILED_SENT_LINE], ['debug', 'OutputGuard failure message: boom']],
+            ],
+        ];
+    }
+
+    public function testFailureDrainsTheBuffersOpenedAboveTheGuard()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
+
+        $guard->start();
+        echo 'one,';
+        ob_start();
+        echo 'two,';
+        ob_start();
+        echo 'three';
+        $guard->handleShutdown(null);
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame(
+            [...$this->discardedLines(13, 'one,two,three'), ['error', self::ENDED_ANSWERED_LINE]],
+            $this->logger->lines
+        );
+    }
+
+    public function testFailureKeepsTheBuffersOpenedBeforeTheGuard()
+    {
+        $this->expectOutputString('');
+        $guard = $this->buildGuard();
+
+        ob_start();
+        echo 'before,';
+        $guard->start();
+        echo 'stray';
+        $guard->handleShutdown(null);
+
+        $this->assertSame($this->level + 1, ob_get_level());
+        $this->assertSame('before,Internal Server Error', ob_get_clean());
+    }
+
+    public function testBufferWipedBeforeShutdownIsNotReportedAsClosedEarly()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
+
+        $guard->start();
+        ob_end_clean();
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame(self::SERVER_ERROR_CALLS, $this->responderCalls);
+        $this->assertSame(
+            [['error', self::FAILED_ANSWERED_LINE], ['debug', 'OutputGuard failure message: boom']],
+            $this->logger->lines
+        );
+    }
+
+    public function testStrayOutputOfAWipedBufferIsStillReported()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
+
+        $guard->start();
+        echo 'stray';
+        ob_end_clean();
+        $guard->handleShutdown(null);
+
+        $this->assertSame(
+            [...$this->discardedLines(5, 'stray'), ['error', self::ENDED_ANSWERED_LINE]],
+            $this->logger->lines
+        );
+    }
+
+    public function testModeLogReportsTheStrayOutputAndTheFailure()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
+
+        $guard->start();
+        echo 'stray';
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame(
+            [
+                ...$this->discardedLines(5, 'stray'),
+                ['error', self::FAILED_ANSWERED_LINE],
+                ['debug', 'OutputGuard failure message: boom'],
+            ],
+            $this->logger->lines
+        );
+    }
+
+    public function testModeDiscardReportsOnlyTheFailure()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        echo 'stray';
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame(
+            [['error', self::FAILED_ANSWERED_LINE], ['debug', 'OutputGuard failure message: boom']],
+            $this->logger->lines
+        );
+    }
+
+    public function testFailedRequestReportsTheUnknownValue()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard(invalidValue: 'lgo');
+
+        $guard->start();
+        $guard->handleShutdown(null);
+
+        $this->assertSame(
+            [
+                ['warn', "unknown TENT_OUTPUT_GUARD value 'lgo', using discard"],
+                ['error', self::ENDED_ANSWERED_LINE],
+            ],
+            $this->logger->lines
+        );
+    }
+
+    public function testModeOffHandlesNoFailure()
+    {
+        $this->expectOutputString('stray');
+        $guard = $this->buildGuard(OutputGuard::MODE_OFF);
+
+        $guard->start();
+        echo 'stray';
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame([], $this->responderCalls);
+        $this->assertSame([], $this->logger->lines);
+    }
+
+    public function testGuardNeverStartedHandlesNoFailure()
+    {
+        $this->expectOutputString('');
+        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
+
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame($this->level, ob_get_level());
+        $this->assertSame([], $this->responderCalls);
+        $this->assertSame([], $this->logger->lines);
+    }
+
+    public function testSecondShutdownCallDoesNothing()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard();
+
+        $guard->start();
+        $guard->handleShutdown(null);
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame(self::SERVER_ERROR_CALLS, $this->responderCalls);
+        $this->assertSame([['error', self::ENDED_ANSWERED_LINE]], $this->logger->lines);
+    }
+
+    public function testFailureInsideDiscardIsStillAnsweredWithAServerError()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $failures = 1;
+        $guard = new OutputGuard(
+            OutputGuard::MODE_LOG,
+            shutdownRegistrar: static function (): void {
+            },
+            iniGet: static fn (): string => '1',
+            iniSet: static function (): void {
+            },
+            headersSent: static fn (): bool => false,
+            responder: $this->buildResponder(),
+            loggerAvailable: static fn (): bool => false,
+            fallbackLog: function (string $line) use (&$failures): void {
+                if ($failures-- > 0) {
+                    throw new \RuntimeException('log failure');
+                }
+                $this->fallbackLines[] = $line;
+            }
+        );
+
+        $guard->start();
+        echo 'stray';
+        try {
+            $guard->discard();
+            $this->fail('discard() should have thrown');
+        } catch (\RuntimeException $exception) {
+            $guard->handleShutdown(null);
+        }
+
+        $this->assertSame(self::SERVER_ERROR_CALLS, $this->responderCalls);
+        $this->assertContains('[ERROR] ' . self::ENDED_ANSWERED_LINE, $this->fallbackLines);
+    }
+
+    public function testFailureLinesGoToTheFallbackSinkWhenLoggerIsNotLoaded()
+    {
+        $this->expectOutputString('Internal Server Error');
+        $guard = $this->buildGuard(loggerAvailable: false);
+
+        $guard->start();
+        $guard->handleShutdown($this->lastError(E_ERROR));
+
+        $this->assertSame(
+            ['[ERROR] ' . self::FAILED_ANSWERED_LINE, '[DEBUG] OutputGuard failure message: boom'],
+            $this->fallbackLines
+        );
+        $this->assertSame([], $this->logger->lines);
+    }
+
     private function buildGuard(
         string $mode = OutputGuard::MODE_DISCARD,
         ?string $invalidValue = null,
         string $logErrors = '1',
-        bool $loggerAvailable = true
+        bool $loggerAvailable = true,
+        bool $headersSent = false
     ): OutputGuard {
         return new OutputGuard(
             $mode,
@@ -548,7 +986,7 @@ class OutputGuardTest extends TestCase
             iniSet: function (string $name, string $value): void {
                 $this->iniCalls[] = [$name, $value];
             },
-            headersSent: fn (): bool => false,
+            headersSent: fn (): bool => $headersSent,
             responder: $this->buildResponder(),
             loggerAvailable: fn (): bool => $loggerAvailable,
             fallbackLog: function (string $line): void {
@@ -570,6 +1008,11 @@ class OutputGuardTest extends TestCase
                 $this->responderCalls[] = ['header', $line];
             }
         );
+    }
+
+    private function lastError(int $type, string $message = 'boom', string $file = '/app/file.php'): array
+    {
+        return ['type' => $type, 'message' => $message, 'file' => $file, 'line' => 12];
     }
 
     private function discardedLines(int $bytes, string $excerpt): array
