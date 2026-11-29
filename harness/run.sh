@@ -14,6 +14,11 @@
 # (Apache closes the connection after a 500, so nothing is claimed about which
 # worker answers). A trigger a service does not allow must be proxied.
 #
+# Finally, requests which send their head and then fail
+# (/__harness/fail/flush-<kind> and /__harness/fail/stream-<kind>) must be left
+# as they were sent: the trigger's head, an exact body, nothing appended, no leak,
+# and the guard's "headers already sent, response left as is" log line.
+#
 # Before any service starts, it also proves that the image under test ships no
 # harness code, and reads the body of the server error response from it (and from
 # the working tree, for the dev services).
@@ -68,6 +73,19 @@ REQUEST_PATHS=(
 # on every service whose TENT_HARNESS_FAIL (docker-compose.yml) allows it.
 FAIL_PATH_PREFIX='/__harness/fail/'
 FAILURE_TRIGGERS=(exception error fatal oom swallow exit)
+# The triggers which send their head before failing, and the only services whose
+# TENT_HARNESS_FAIL allows them.
+PARTIAL_TRIGGERS=(
+  flush-exception flush-error flush-fatal flush-oom flush-swallow flush-exit
+  stream-exception stream-error stream-fatal stream-oom
+)
+PARTIAL_SERVICES="tent_harness tent_harness_log tent_harness_dev_guard"
+# The head they send. The header name is in lower case, as normalise_headers
+# prints it.
+PARTIAL_STATUS=203
+PARTIAL_HEADER='x-tent-harness-partial'
+# SmokeOutputMiddleware::PARTIAL_BODY, without its trailing newline.
+PARTIAL_BODY='tent harness partial body'
 # Not allowed on tent_harness_off, which makes it the target of the gating check.
 REFUSED_TRIGGER=fatal
 # Requested after each failure, to prove that the service is still healthy.
@@ -80,6 +98,8 @@ IGNORED_HEADERS='date|server|connection|keep-alive|transfer-encoding|x-powered-b
 STRAY_ECHO='tent smoke echo'
 STRAY_WARNING='tent smoke warning'
 GUARD_WARN_LINE='[WARN] OutputGuard discarded 16 bytes of stray output before the response was sent'
+# The start of that warning, whatever the number of bytes.
+GUARD_DISCARD_TEXT='OutputGuard discarded '
 # The guard logs the newline as the two characters \n, and the Apache error log
 # then escapes that backslash. A raw newline reaching Apache would be printed
 # with a single backslash, so this only matches the guard's own escaping.
@@ -95,6 +115,10 @@ GUARD_ERROR_PREFIX='[ERROR] OutputGuard'
 # Patterns of the whole error line: the type and the location are no contract.
 GUARD_FAILED_PATTERN='\[ERROR] OutputGuard request failed: [^ ]+ in [^ ]+:[0-9]+; answered 500$'
 GUARD_ENDED_PATTERN='\[ERROR] OutputGuard request ended before the response was sent; answered 500$'
+# The same two lines for a failure after the head was sent.
+GUARD_FAILED_SENT_PATTERN='\[ERROR] OutputGuard request failed: [^ ]+ in [^ ]+:[0-9]+; headers already sent, response left as is$'
+GUARD_ENDED_SENT_PATTERN='\[ERROR] OutputGuard request ended before the response was sent; headers already sent, response left as is$'
+GUARD_EARLY_CLOSE_TEXT='OutputGuard buffer was closed before the response was sent'
 GUARD_MESSAGE_LINE='[DEBUG] OutputGuard failure message:'
 # A request ending early leaves the stray echo and the marker, one line each.
 GUARD_ENDED_BYTES=$((${#STRAY_ECHO} + 1 + ${#MARKER} + 1))
@@ -604,6 +628,17 @@ log_token() {
   printf '%s\n' "${token##*\\}"
 }
 
+# family_of <trigger>: `flush` or `stream`, for a trigger of PARTIAL_TRIGGERS.
+family_of() {
+  printf '%s\n' "${1%%-*}"
+}
+
+# kind_of <trigger>: how a trigger of PARTIAL_TRIGGERS fails, which is a trigger
+# of FAILURE_TRIGGERS: raises_php_error, leak_token and log_token take it.
+kind_of() {
+  printf '%s\n' "${1#*-}"
+}
+
 # expect_body_lacks <check> <text>...
 expect_body_lacks() {
   local check="$1" text
@@ -659,6 +694,17 @@ check_clean_failure() {
   expect_header "Content-Type: text/plain" "$content_type"
   expect_header "Cache-Control: no-store" 'cache-control: no-store'
   expect_no_upstream_headers "$fixture" "$content_type"
+}
+
+# The raw response holds one status line: no second status line or header block
+# was emitted.
+expect_single_head() {
+  local check="single status line and header block" count
+
+  # grep -c exits 1 when it counts nothing.
+  count="$(grep -a -c '^HTTP/' "${RESPONSE}.raw")" || true
+  [[ "$count" == 1 ]] || fail "$check" "expected 1 status line, got ${count}"
+  pass "$check"
 }
 
 # Guard off: the negative controls. Only containment is asserted, the rest of the
@@ -719,6 +765,18 @@ expect_no_new_stderr_marker() {
   tail -n "+$(($(wc -l <"$TMP/stderr.before") + 1))" "$TMP/stderr.after" >"$TMP/stderr.new"
   ! grep -a -q -F -e "$MARKER" "$TMP/stderr.new" ||
     fail "$check" "got: $(grep -a -F -e "$MARKER" "$TMP/stderr.new")"
+  pass "$check"
+}
+
+# expect_no_new_stderr_line <check> <text>
+# None of the lines stderr gained since stderr.before carries <text>. Reads the
+# stderr.after left by expect_new_stderr_line.
+expect_no_new_stderr_line() {
+  local check="$1" text="$2"
+
+  tail -n "+$(($(wc -l <"$TMP/stderr.before") + 1))" "$TMP/stderr.after" >"$TMP/stderr.new"
+  ! grep -a -q -F -e "$text" "$TMP/stderr.new" ||
+    fail "$check" "got: $(grep -a -F -e "$text" "$TMP/stderr.new")"
   pass "$check"
 }
 
@@ -806,6 +864,107 @@ check_failure() {
   esac
 }
 
+# A request which failed after sending its head: the client receives that head and
+# what was written before the failure, and nothing the guard or PHP could add.
+check_partial_response() {
+  local family="$1" kind="$2" content_type
+  content_type="$(echo 'content-type: text/plain' | with_php_default_charset)"
+
+  # Absences first, as in check_clean_failure: they name what leaked.
+  expect_body_lacks "no marker in body" "$MARKER"
+  expect_body_lacks "no leak token in body" "$(leak_token "$kind")"
+  expect_body_lacks "no PHP diagnostic in body" 'Fatal error' 'Uncaught' 'Stack trace'
+  expect_body_lacks "no absolute path in body" '/var/www' '/home/app'
+  expect_status "$PARTIAL_STATUS"
+  expect_header "Content-Type: text/plain" "$content_type"
+  expect_header "X-Tent-Harness-Partial: ${family}" "${PARTIAL_HEADER}: ${family}"
+  expect_single_head
+  expect_body "$TMP/partial.${family}.body" "body is exactly what the trigger sent"
+}
+
+# The stderr of a request which failed after sending its head, on the production
+# services behind the guard. The guard lines are restricted as in
+# check_failure_log.
+check_partial_failure_log() {
+  local trigger="$1" family kind token
+  family="$(family_of "$trigger")"
+  kind="$(kind_of "$trigger")"
+  token="$(log_token "$kind")"
+
+  if raises_php_error "$kind"; then
+    expect_guard_error_line "$GUARD_FAILED_SENT_PATTERN" \
+      "guard error line names the error type and file:line, response left as is"
+  else
+    expect_guard_error_line "$GUARD_ENDED_SENT_PATTERN" \
+      "guard error line says the request ended early, response left as is"
+  fi
+
+  case "$SERVICE" in
+    tent_harness)
+      expect_stderr_lines_lack "no leak in guard lines" '] OutputGuard ' "$MARKER" "$token"
+      if raises_php_error "$kind"; then
+        expect_new_stderr_line "$PHP_FATAL_LINE"
+      else
+        expect_no_new_stderr_marker
+      fi
+      ;;
+    tent_harness_log)
+      expect_stderr_lines_lack "no leak in guard error lines" "$GUARD_ERROR_PREFIX" "$MARKER" "$token"
+      if [[ "$family" == stream ]]; then
+        # Today's behaviour: the failure path does not report that the buffer was
+        # closed early. Issue #352 flips this check. It comes before the discard
+        # warning, so that a change here is named by this check.
+        expect_no_new_stderr_line "no early-close warning on the failure path (#352)" \
+          "$GUARD_EARLY_CLOSE_TEXT"
+      fi
+      if raises_php_error "$kind"; then
+        expect_new_stderr_line "$GUARD_MESSAGE_LINE"
+        expect_failure_message "$token"
+      fi
+      case "$trigger" in
+        flush-swallow | flush-exit)
+          # The guard's buffer also holds the marker they printed.
+          expect_new_stderr_line "$GUARD_ENDED_WARN_LINE"
+          ;;
+        flush-oom)
+          # After an out of memory error PHP removes the output buffers itself,
+          # without handing their content to the guard, which has nothing to
+          # report. stream-oom does report: the guard received the stray echo
+          # when the trigger ended its buffer, before the error.
+          expect_no_new_stderr_line "no discard warning after an out of memory error" \
+            "$GUARD_DISCARD_TEXT"
+          ;;
+        *)
+          expect_new_stderr_line "$GUARD_WARN_LINE"
+          ;;
+      esac
+      ;;
+  esac
+
+  # The sender never ran.
+  expect_no_sender_warning
+}
+
+# check_partial_failure <trigger> <health_reference>
+check_partial_failure() {
+  local trigger="$1" health_reference="$2"
+
+  case "$SERVICE" in
+    tent_harness_dev_*) ;;
+    *) stderr_log "$SERVICE" >"$TMP/stderr.before" ;;
+  esac
+  # fetch() also fails on a response which does not end cleanly.
+  request_service "$FAILURE_MAX_TIME"
+
+  check_partial_response "$(family_of "$trigger")" "$(kind_of "$trigger")"
+
+  case "$SERVICE" in
+    tent_harness | tent_harness_log) check_partial_failure_log "$trigger" ;;
+  esac
+
+  check_still_healthy "$health_reference"
+}
+
 # expect_dropped_status <code>
 # The latest ResponseSender warning must report <code> as the status it dropped.
 # Reads the stderr.after left by expect_new_stderr_line.
@@ -862,6 +1021,11 @@ SERVICE=tent_harness_dev_guard
 read_fixture "$SERVER_ERROR_DEV_BODY" /home/app/app/source/lib/service/ServerErrorResponder.php \
   "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint php tent_harness_dev_guard
 
+# The whole body of a partial response, one per trigger family: nothing for
+# flush-, SmokeOutputMiddleware::PARTIAL_BODY for stream-.
+: >"$TMP/partial.flush.body"
+printf '%s\n' "$PARTIAL_BODY" >"$TMP/partial.stream.body"
+
 # shellcheck disable=SC2086 # the service list is split on purpose
 "${COMPOSE[@]}" up -d "$UPSTREAM_SERVICE" $TENT_SERVICES
 
@@ -906,6 +1070,14 @@ for trigger in "${FAILURE_TRIGGERS[@]}"; do
     # tent_harness_off allows exception only (see docker-compose.yml).
     [[ "$SERVICE" != tent_harness_off || "$trigger" == exception ]] || continue
     check_failure "$trigger" "$health_reference"
+  done
+done
+
+for trigger in "${PARTIAL_TRIGGERS[@]}"; do
+  REQUEST_PATH="${FAIL_PATH_PREFIX}${trigger}"
+
+  for SERVICE in $PARTIAL_SERVICES; do
+    check_partial_failure "$trigger" "$health_reference"
   done
 done
 
