@@ -193,7 +193,7 @@ This environment variable selects the mode of the guard.
 |-------|--------------|------------------------------------|
 | `discard` (default, also used when unset, empty or blank) | Dropped silently | Answered with a `500` and [logged](#failure-log-lines) |
 | `log` | Dropped and [reported in the log](#log-lines) | Answered with a `500` and [logged](#failure-log-lines) |
-| `off` | Not guarded: it reaches the client and can cost the response its status and headers | Left to PHP, and so is `display_errors` |
+| `off` | Not guarded: it reaches the client and can cost the response its status and headers, which Tent [logs](#headers-already-sent) | Left to PHP, and so is `display_errors` |
 
 Use `off` only while debugging.
 
@@ -223,7 +223,7 @@ In `log` mode, a request which printed stray output logs the number of bytes dro
 ```
 
 - The excerpt holds the first 200 bytes, followed by `…(truncated)` when more was dropped. Tent writes newlines, carriage returns and tabs as `\n`, `\r` and `\t`, and other control characters as `\xHH`. Apache then escapes backslashes and non-ASCII bytes, so its log shows a newline as `\\n` and `…` as `\xe2\x80\xa6`.
-- Nothing is logged when there was no stray output. The lines do not say which file printed it.
+- Neither line is written when there was no stray output. They do not say which file printed it; only the [headers-sent line](#headers-already-sent), for output which already cost the response its headers, names a location.
 - The lines are also written when the request [fails](#failed-requests), before the [failure lines](#failure-log-lines). After memory exhaustion PHP drops its output buffers itself, so the lines can be missing.
 - If your code closes the guard's buffer (for example, with an `ob_end_clean()` which has no matching `ob_start()`), whatever is printed afterwards reaches the client. When the request then completes, `log` mode writes:
 
@@ -231,7 +231,23 @@ In `log` mode, a request which printed stray output logs the number of bytes dro
 [WARN] OutputGuard buffer was closed before the response was sent; stray output may have reached the client
 ```
 
-> **Warning:** the excerpt may contain sensitive data. A `var_dump()` of a request or of the configuration can print `Authorization` headers, cookies or credentials. The excerpt is logged at `debug` level, and `LOG_LEVEL` defaults to `debug`. Set `LOG_LEVEL=info` or higher to remove it: with `info` or `warn`, the byte-count line stays. With `error`, the byte-count line, the closed-buffer line and the unknown-value warning are not written either; only the `error` [failure lines](#failure-log-lines) remain. `LOG_LEVEL` values are lowercase.
+> **Warning:** the excerpt may contain sensitive data. A `var_dump()` of a request or of the configuration can print `Authorization` headers, cookies or credentials. The excerpt is logged at `debug` level, and `LOG_LEVEL` defaults to `debug`. Set `LOG_LEVEL=info` or higher to remove it: with `info` or `warn`, the byte-count line stays. With `error`, the byte-count line, the closed-buffer line, the unknown-value warning and the [headers-sent line](#headers-already-sent) are not written either; only the `error` [failure lines](#failure-log-lines) remain. `LOG_LEVEL` values are lowercase.
+
+### Headers already sent
+
+If the headers were already sent when Tent is about to send the response, Tent cannot emit its own: the status and the headers it set are not sent, but the body still is. In the `discard` and `log` modes, typical causes are a [`flush()`](#what-the-guard-does-not-cover) and output printed after the guard's buffer was closed. In `off` mode, [stray output](#stray-output) can cause it too.
+
+Tent then writes this line at `warn` level, in every [`TENT_OUTPUT_GUARD`](#tent_output_guard) mode, `off` included:
+
+```text
+[WARN] ResponseSender headers already sent (output started at /var/www/html/extension/ExampleMiddleware.php:16); status 200 and 3 headers dropped
+```
+
+- The line gives the status Tent dropped and the number of header lines dropped with it. Header values are never logged.
+- The location, `<file>:<line>`, is where PHP reports that the output started. Control characters in the path are escaped, as in the [stray output excerpt](#log-lines). When PHP reports no file, as after a `flush()` in the `darthjee/tent` image, the line reads `output started at unknown location`.
+- It is not the `log` mode [closed-buffer line](#log-lines). That one says output may have reached the client; this one says the headers were lost, and where the output started. One request can write both.
+- A request which [fails](#failed-requests) before the response is sent does not write it.
+- `LOG_LEVEL=error` hides it.
 
 ### Failed requests
 
@@ -290,7 +306,7 @@ Error reporters set up in `configure.php` (Sentry, Bugsnag, or your own `set_exc
 
 ### What the guard does not cover
 
-- **`flush()`** sends the status and the headers at once, before Tent has set them, even though the output itself stays buffered. Do not call it. If the request then fails, Tent cannot answer a `500`.
+- **`flush()`** sends the status and the headers at once, before Tent has set them, even though the output itself stays buffered. Do not call it. A request which then succeeds loses the status and the headers of its `Response` (see [Headers already sent](#headers-already-sent)), and for one which fails, Tent cannot answer a `500`.
 - **`header()`** calls made by your code take effect on successful requests, even after something was printed. This is not a supported way to set headers: put them on the `Response`.
 - **Output produced before `index.php` runs**, such as PHP's startup warning for a request body larger than `post_max_size` when `display_errors` is on.
 - **Shutdown functions registered by your code**, including any registered from `configure.php`. They run after the guard's handler, and what they print is appended to the response, of successful and failed requests alike. For example, the body of a failed request becomes `Internal Server Error[user shutdown output]`. Do not print from them.
