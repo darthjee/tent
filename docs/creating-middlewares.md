@@ -144,7 +144,13 @@ public function processRequest(ProcessingRequest $request): ProcessingRequest
 
 ### 5. Implement Response Processing
 
-Use `processResponse()` to inspect or modify the response after the handler runs:
+Use `processResponse()` to inspect or modify the response after the handler runs. The `Response` object provides methods such as:
+
+- `$response->setHeader(string $name, string $value)` — Set or replace a response header. Every existing line with that name (case-insensitive) is replaced, so repeated headers such as `Set-Cookie` collapse to one line. Line breaks are stripped from the name and the value, and an empty name throws `InvalidArgumentException`
+- `$response->headers()` / `$response->setHeaders(array $headers)` — Read or replace the raw header lines (`'Name: value'`). To append another line of a repeated header: `$response->setHeaders([...$response->headers(), 'Set-Cookie: a=1']);`
+- `$response->setBody(string $body)` / `$response->setHttpCode(int $code)` — Replace the body or the status code
+
+#### Example: Add a response header
 
 ```php
 public function processResponse(Response $response): Response

@@ -57,6 +57,83 @@ class ResponseTest extends TestCase
         $this->assertEquals($headers, $response->headers());
     }
 
+    public function testSetHeaderAddsHeaderWhenNoneExists()
+    {
+        $request = new Request([]);
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => [], 'request' => $request]);
+        $response->setHeader('X-Test', 'ok');
+        $this->assertEquals(['X-Test: ok'], $response->headers());
+    }
+
+    public function testSetHeaderReplacesExistingHeaderIgnoringCase()
+    {
+        $request = new Request([]);
+        $headers = ['x-test: old'];
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => $headers, 'request' => $request]);
+        $response->setHeader('X-Test', 'new');
+        $this->assertSame(['X-Test: new'], $response->headers());
+    }
+
+    public function testSetHeaderReplacesAllLinesOfRepeatedHeader()
+    {
+        $request = new Request([]);
+        $headers = ['Set-Cookie: a=1', 'Set-Cookie: b=2'];
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => $headers, 'request' => $request]);
+        $response->setHeader('Set-Cookie', 'c=3');
+        $this->assertSame(['Set-Cookie: c=3'], $response->headers());
+    }
+
+    public function testSetHeaderKeepsOtherLinesInOrderAndAppendsNewLine()
+    {
+        $request = new Request([]);
+        $headers = ['Content-Type: text/plain', 'X-Test: old', 'HTTP/1.1 200 OK', 'X-Test-Other: kept'];
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => $headers, 'request' => $request]);
+        $response->setHeader('X-Test', 'new');
+        $this->assertSame(
+            ['Content-Type: text/plain', 'HTTP/1.1 200 OK', 'X-Test-Other: kept', 'X-Test: new'],
+            $response->headers()
+        );
+    }
+
+    public function testSetHeaderReindexesHeaders()
+    {
+        $request = new Request([]);
+        $headers = [0 => 'A: 1', 2 => 'B: 2'];
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => $headers, 'request' => $request]);
+        $response->setHeader('C', '3');
+        $this->assertSame([0, 1, 2], array_keys($response->headers()));
+    }
+
+    public function testSetHeaderStripsLineBreaksFromNameAndValue()
+    {
+        $request = new Request([]);
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => [], 'request' => $request]);
+        $value = $response->setHeader("X-A\r\n", "v\r\nInjected: 1");
+        $this->assertSame(['X-A: vInjected: 1'], $response->headers());
+        $this->assertSame('vInjected: 1', $value);
+    }
+
+    public function testSetHeaderThrowsForEmptyName()
+    {
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => []]);
+        $this->expectException(\InvalidArgumentException::class);
+        $response->setHeader('', 'value');
+    }
+
+    public function testSetHeaderThrowsForNameWithOnlyLineBreaks()
+    {
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => []]);
+        $this->expectException(\InvalidArgumentException::class);
+        $response->setHeader("\r\n", 'value');
+    }
+
+    public function testSetHeaderReturnsValue()
+    {
+        $request = new Request([]);
+        $response = new Response(['body' => 'foo', 'httpCode' => 200, 'headers' => [], 'request' => $request]);
+        $this->assertSame('ok', $response->setHeader('X-Test', 'ok'));
+    }
+
     public function testChainedSetters()
     {
         $request = new Request([]);
