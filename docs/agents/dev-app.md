@@ -170,17 +170,17 @@ docker compose run --rm frontend_dev npm test
 
 `harness/` runs the production `darthjee/tent` image as a black box and proxies real requests through it, while a test middleware emits a PHP warning and a stray `echo`. It proves that both stray-output defences work at runtime, each one on its own: L1, the image's `display_errors = Off`, and L2, [`OutputGuard`](architecture.md#outputguard-sourcesourcelibserviceoutputguardphp). The full rationale is in [issue #334](https://github.com/darthjee/tent/issues/334).
 
-On request, the same middleware also fails the request, to prove that the guard answers a clean `500` for it (see [Failure paths](#failure-paths) and [issue #346](https://github.com/darthjee/tent/issues/346)).
+On request, the same middleware also fails the request, to prove that the guard answers a clean `500` for it (see [Failure paths](#failure-paths) and [issue #346](https://github.com/darthjee/tent/issues/346)), or sends the head of a response before failing, to prove that the guard then leaves the response as it was sent (see [Partial responses](#partial-responses) and [issue #350](https://github.com/darthjee/tent/issues/350)).
 
-The table shows how each service answers a normal request. `TENT_HARNESS_EMIT` is `warning,echo` on all of them.
+The table shows how each service answers a normal request. `TENT_HARNESS_EMIT` is `warning,echo` on all of them. In the `TENT_HARNESS_FAIL` column, the failure triggers are the six of [Failure paths](#failure-paths), and the partial triggers the ten of [Partial responses](#partial-responses).
 
 | Service | Image (L1) | `TENT_OUTPUT_GUARD` (L2) | `TENT_HARNESS_FAIL` | Expected response |
 |---------|------------|--------------------------|---------------------|-------------------|
-| `tent_harness` | production | unset (`discard`) | all triggers | Body, status and headers identical to upstream; no `OutputGuard` or `ResponseSender` log line. |
-| `tent_harness_log` | production | `log` | all triggers | Identical to upstream; one `warn` byte-count line and one escaped `debug` excerpt line per request; no `ResponseSender` log line. |
+| `tent_harness` | production | unset (`discard`) | failure and partial triggers | Body, status and headers identical to upstream; no `OutputGuard` or `ResponseSender` log line. |
+| `tent_harness_log` | production | `log` | failure and partial triggers | Identical to upstream; one `warn` byte-count line and one escaped `debug` excerpt line per request; no `ResponseSender` log line. |
 | `tent_harness_off` | production | `off` | `exception` | The `echo` followed by the upstream body, status 200, upstream `Content-Type` and `Set-Cookie` lost; no PHP warning in the body; one [`ResponseSender`](architecture.md#responsesender-sourcesourcelibserviceresponsesenderphp) `headers already sent` line per request, naming `SmokeOutputMiddleware.php`. Runs at `LOG_LEVEL=warn`, so that the line is written. |
-| `tent_harness_dev_off` | `dev_tent-base` (`display_errors` on) | `off` | all triggers | Warning and `echo` in the body, `/status/404` answered as 200 (negative control). |
-| `tent_harness_dev_guard` | `dev_tent-base` | unset (`discard`) | all triggers | Identical to upstream. |
+| `tent_harness_dev_off` | `dev_tent-base` (`display_errors` on) | `off` | failure triggers | Warning and `echo` in the body, `/status/404` answered as 200 (negative control). |
+| `tent_harness_dev_guard` | `dev_tent-base` | unset (`discard`) | failure and partial triggers | Identical to upstream. |
 
 On the production services the PHP warning of a normal request must also reach stderr (once per request) and never stdout. `tent_harness` runs at `LOG_LEVEL=error`, which hides `warn` lines, so the absence of the `ResponseSender` line is really proven by `tent_harness_log`.
 
@@ -199,8 +199,8 @@ On the production services the PHP warning of a normal request must also reach s
 
 The marker is `SmokeOutputMiddleware::MARKER`, a fixed public string used only to detect leaks.
 
-| Service | Triggers requested | Asserted on each of them |
-|---------|--------------------|--------------------------|
+| Service | Failure triggers requested | Asserted on each of them |
+|---------|----------------------------|--------------------------|
 | `tent_harness` | all | The clean `500` (below). On stderr, one guard error line, and neither the marker nor the leak token on any `OutputGuard` line. PHP's own `PHP Fatal error` line is present when PHP raises an error; for `swallow` and `exit`, no new line carries the marker. |
 | `tent_harness_log` | all | The clean `500`. On stderr, one guard error line without marker or leak token. When PHP raises an error, an `OutputGuard failure message:` `debug` line carrying the leak token; for `swallow` and `exit`, the discarded-bytes `warn` line and the `debug` excerpt carrying the marker. No `ResponseSender` line. |
 | `tent_harness_dev_guard` | all | The clean `500` only: `log_errors` is not configured in the dev image, so its stderr is no contract. |
@@ -221,6 +221,41 @@ Around these paths, the harness also checks the following:
 - **No upstream reference** is fetched for a failure path. After each one, a guarded service is asked for `/json` again, which must match the upstream (`service still healthy after <path>`). Apache closes the connection after a `500`, so this is a separate request and nothing is claimed about which worker answers it.
 - **Gating:** `/__harness/fail/fatal` on `tent_harness_off`, which does not allow it, must be proxied (`trigger refused when not allowed`). With the guard off, that is the stray `echo` followed by the upstream's `404` body, status 200, and a `ResponseSender` line reporting the dropped status 404.
 - A failure request times out after 10 seconds, so that a limit which does not apply fails the run quickly.
+
+#### Partial responses
+
+When a request fails after its status and headers were already sent, [`OutputGuard`](architecture.md#outputguard-sourcesourcelibserviceoutputguardphp) cannot answer a `500`: it leaves the response alone and only logs the failure. Two more trigger families reach that branch. Both are requested as `GET /__harness/fail/<family>-<kind>`, gated by `TENT_HARNESS_FAIL` like the failure triggers. They send the same head, then fail like the failure trigger `<kind>`.
+
+| Family | How the head is sent | `<kind>` | Body sent |
+|--------|----------------------|----------|-----------|
+| `flush-` | A bare `flush()`, with the guard's buffer left open. Under mod_php this is enough for `headers_sent()` to be true. | all six | empty |
+| `stream-` | Every output buffer is ended, the guard's included, then the head and `SmokeOutputMiddleware::PARTIAL_BODY` are written and flushed. | `exception`, `error`, `fatal`, `oom` | exactly `tent harness partial body` and a newline |
+
+`stream-` has no `swallow` or `exit` variant: without the guard's buffer, the marker they print would reach the client.
+
+The head is status `203`, `Content-Type: text/plain` (received as `text/plain;charset=UTF-8`) and `X-Tent-Harness-Partial: flush` or `stream`.
+
+| Service | Asserted on each partial trigger |
+|---------|----------------------------------|
+| `tent_harness` | The untouched response (below). On stderr, one guard error line ending in `headers already sent, response left as is`, and neither the marker nor the leak token on any `OutputGuard` line. PHP's own `PHP Fatal error` line is present when PHP raises an error; for `flush-swallow` and `flush-exit`, no new line carries the marker. No `ResponseSender` line, which `LOG_LEVEL=error` would hide anyway: `tent_harness_log` is what proves it. |
+| `tent_harness_log` | The untouched response. On stderr, the same guard error line, without marker or leak token. When PHP raises an error, an `OutputGuard failure message:` `debug` line carrying the leak token. The discarded-bytes `warn` line counts 16 bytes (the stray `echo`), or 41 for `flush-swallow` and `flush-exit` (the marker too), and is absent for `flush-oom`. For `stream-`, no `buffer was closed before the response was sent` warning. No `ResponseSender` line. |
+| `tent_harness_dev_guard` | The untouched response only. |
+
+An untouched response means:
+
+- it ends cleanly (`curl` exits with zero);
+- status `203`, with the `Content-Type` and `X-Tent-Harness-Partial` of the head, in a single status line and header block;
+- a body byte-identical to the one of the family, so that nothing was appended after the head;
+- no marker, leak token, PHP diagnostic or absolute path in the body.
+
+The guard error line is the one of the [failure triggers](#failure-paths) with `headers already sent, response left as is` instead of `answered 500`. For `flush-swallow` and `flush-exit` it therefore says that the request ended before the response was sent, although the head was sent. Each request is followed by the same `service still healthy` check.
+
+Two assertions on `tent_harness_log` describe current behaviour:
+
+- After an out of memory error PHP removes the output buffers itself, without handing their content to the guard, so `flush-oom` has no discarded bytes to report. `stream-oom` reports them, as the guard received them when the trigger ended its buffer.
+- The failure path does not report a buffer closed early. [Issue #352](https://github.com/darthjee/tent/issues/352) changes that, and with it `no early-close warning on the failure path (#352)`. As `OutputGuard::closeBuffers()` returns after reporting an early close, without reporting the discarded bytes, the `stream-` discard assertion may need to change as well.
+
+The guard-off services allow no partial trigger: with the guard off, the stray `echo` sends the headers before a trigger can set its own.
 
 Run it:
 
@@ -244,6 +279,11 @@ On the [failure paths](#failure-paths):
 - `FAIL image no harness code` means that the tested image carries a file declaring `namespace Harness` (the files are listed), or that it could not be inspected.
 - `service still healthy after <path>: ...` means that the request following a failure was not answered like the upstream.
 - `trigger refused when not allowed: ...` means that a trigger which the service does not list was not proxied.
+
+On the [partial responses](#partial-responses):
+
+- `FAIL <service> /__harness/fail/<family>-<kind> status 203`, with a `404` and the upstream's error page received, means that the trigger did not fire: it is missing from that service's `TENT_HARNESS_FAIL`, or the middleware ignored it. With a `200`, output reached the client before the head was set.
+- `body is exactly what the trigger sent`: extra bytes mean that something was appended after the head. An empty `stream-` body means that the output never left a buffer.
 
 `harness configuration not loaded or service not ready: <service>` means a readiness poll timed out. The following lines say whether the service never answered or answered something its mode does not allow. The latter is also how a regressed defence shows on `tent_harness_off` and the guarded services, since their readiness expectation depends on both layers.
 
@@ -274,7 +314,7 @@ The rows below cover the failure paths. Mounted variants replace the image's cop
 
 | Mutation (override) | Expected failure |
 |---------------------|------------------|
-| Remove one trigger from `TENT_HARNESS_FAIL` on `tent_harness` (one run per trigger) | `/__harness/fail/<trigger> status 500`. |
+| Remove one failure trigger from `TENT_HARNESS_FAIL` on `tent_harness` (one run per trigger) | `/__harness/fail/<trigger> status 500`. |
 | `TENT_HARNESS_FAIL: ""` on `tent_harness` | `tent_harness /__harness/fail/exception status 500`. |
 | `TENT_HARNESS_FAIL: ""` on `tent_harness_dev_guard` | `tent_harness_dev_guard /__harness/fail/exception status 500`. |
 | `TENT_HARNESS_FAIL: ""` on `tent_harness_off` | Assertion on the missing marker stderr line. |
@@ -294,6 +334,23 @@ The rows below cover the failure paths. Mounted variants replace the image's cop
 | Mount an `OutputGuard.php` which rewords the ended-early line on `tent_harness` | Assertion `guard error line says the request ended early`, on `swallow`. |
 | Mount an `OutputGuard.php` which rewords the failure message `debug` line on `tent_harness_log` | Assertion on the missing `OutputGuard failure message:` line. |
 | Mount an `index.php` which leaves state behind after a failed request on `tent_harness` | Assertion `service still healthy after /__harness/fail/exception`. |
+
+The rows below cover the partial responses. Mounted variants follow the same paths, `SmokeOutputMiddleware.php` being under `configuration/`.
+
+| Mutation (override) | Expected failure |
+|---------------------|------------------|
+| Remove `flush-exception` from `TENT_HARNESS_FAIL` on `tent_harness` | `tent_harness /__harness/fail/flush-exception status 203` (a proxied `404` received). |
+| Remove `stream-exception` from `TENT_HARNESS_FAIL` on `tent_harness_dev_guard` | `tent_harness_dev_guard /__harness/fail/stream-exception status 203`. |
+| Mount an `OutputGuard.php` which answers the `500` even with the headers sent on `tent_harness` | Assertion `body is exactly what the trigger sent`, on `flush-exception`. |
+| Mount an `OutputGuard.php` which rewords `response left as is` on `tent_harness` | Assertion `guard error line names the error type and file:line, response left as is`, on `flush-exception`. |
+| Mount an `OutputGuard.php` which rewords the ended-early line only when the headers were sent on `tent_harness` | Assertion `guard error line says the request ended early, response left as is`, on `flush-swallow`. |
+| Mount an `OutputGuard.php` which prints an `HTTP/1.1 500` line when the headers were sent on `tent_harness` | Assertion `single status line and header block`, on `flush-exception`. |
+| Mount a `SmokeOutputMiddleware.php` which names another family in `X-Tent-Harness-Partial` on `tent_harness` | Assertion `X-Tent-Harness-Partial: flush`, on `flush-exception`. |
+| Mount a `SmokeOutputMiddleware.php` whose `stream-` family leaves the buffers open on `tent_harness` | Assertion `body is exactly what the trigger sent`, on `stream-exception` (empty body). |
+| Mount a `SmokeOutputMiddleware.php` whose `stream-` family prints the marker after the flush on `tent_harness` | Assertion `no marker in body`, on `stream-exception`. |
+| Mount a `SmokeOutputMiddleware.php` whose `flush-` family ends the buffers and echoes before its head on `tent_harness_dev_guard` | `tent_harness_dev_guard /__harness/fail/flush-exception status 203` (`200` received). |
+| Mount an `OutputGuard.php` whose failure path reports the early close on `tent_harness_log` | Assertion `no early-close warning on the failure path (#352)`, on `stream-exception`. |
+| Mount an `OutputGuard.php` which also reports zero discarded bytes on `tent_harness_log` | Assertion `no discard warning after an out of memory error`, on `flush-oom`. |
 
 An image shipping harness code must fail `image no harness code`. Build a throwaway image from the verify tag which copies `SmokeOutputMiddleware.php` into `/var/www/html/configuration/`, tag it `darthjee/tent:<name>-verify-<arch>`, run `make ci-harness VERSION=<name> ARCH=<arch>` and remove it afterwards.
 
