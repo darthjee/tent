@@ -10,6 +10,9 @@
 # It then fails requests on purpose (GET /__harness/fail/<trigger>): behind the
 # guard, each one must be answered with the clean server error response and be
 # logged without leaking; with the guard off, PHP's raw behaviour is preserved.
+# After each failure, a guarded service must still answer /json like the upstream
+# (Apache closes the connection after a 500, so nothing is claimed about which
+# worker answers). A trigger a service does not allow must be proxied.
 #
 # Before any service starts, it also proves that the image under test ships no
 # harness code, and reads the body of the server error response from it (and from
@@ -65,6 +68,10 @@ REQUEST_PATHS=(
 # on every service whose TENT_HARNESS_FAIL (docker-compose.yml) allows it.
 FAIL_PATH_PREFIX='/__harness/fail/'
 FAILURE_TRIGGERS=(exception error fatal oom swallow exit)
+# Not allowed on tent_harness_off, which makes it the target of the gating check.
+REFUSED_TRIGGER=fatal
+# Requested after each failure, to prove that the service is still healthy.
+HEALTH_PATH='/json'
 
 # Headers that legitimately differ between the upstream and the proxy. Every
 # other upstream header must reach the client with the same values, in order.
@@ -104,6 +111,8 @@ CR=$'\r'
 TMP="$(mktemp -d)"
 SERVICE=""
 REQUEST_PATH=""
+# Prepended to the check names: the purpose of a group of shared checks.
+CHECK_PREFIX=""
 RESPONSE=""
 CHECKS=0
 
@@ -216,7 +225,7 @@ group_by_name() {
 # REQUEST_PATH is empty for the checks which send no request.
 pass() {
   CHECKS=$((CHECKS + 1))
-  echo "PASS ${SERVICE}${REQUEST_PATH:+ ${REQUEST_PATH}} $1"
+  echo "PASS ${SERVICE}${REQUEST_PATH:+ ${REQUEST_PATH}} ${CHECK_PREFIX}$1"
 }
 
 dev_service_note() {
@@ -236,7 +245,7 @@ fail() {
   set +e
   {
     echo
-    echo "FAIL ${SERVICE}${REQUEST_PATH:+ ${REQUEST_PATH}} ${check}"
+    echo "FAIL ${SERVICE}${REQUEST_PATH:+ ${REQUEST_PATH}} ${CHECK_PREFIX}${check}"
     dev_service_note
     [[ -z "$detail" ]] || printf '%s\n' "$detail"
     if [[ -n "$REQUEST_PATH" ]]; then
@@ -759,9 +768,23 @@ check_failure_log() {
   esac
 }
 
-# check_failure <trigger>
+# check_still_healthy <reference>
+# The next request after a failure is answered like the upstream. Apache closes
+# the connection after a 500, so it may be served by another worker.
+check_still_healthy() {
+  local reference="$1" failed_path="$REQUEST_PATH"
+
+  REQUEST_PATH="$HEALTH_PATH"
+  CHECK_PREFIX="service still healthy after ${failed_path}: "
+  request_service
+  check_clean_response "$reference"
+  CHECK_PREFIX=""
+  REQUEST_PATH="$failed_path"
+}
+
+# check_failure <trigger> <health_reference>
 check_failure() {
-  local trigger="$1"
+  local trigger="$1" health_reference="$2"
 
   case "$SERVICE" in
     tent_harness_dev_*) ;;
@@ -777,6 +800,51 @@ check_failure() {
   case "$SERVICE" in
     tent_harness | tent_harness_log) check_failure_log "$trigger" ;;
   esac
+
+  case " $CLEAN_SERVICES " in
+    *" $SERVICE "*) check_still_healthy "$health_reference" ;;
+  esac
+}
+
+# expect_dropped_status <code>
+# The latest ResponseSender warning must report <code> as the status it dropped.
+# Reads the stderr.after left by expect_new_stderr_line.
+expect_dropped_status() {
+  local check="ResponseSender warning reports the dropped status $1" line
+  line="$(grep -a -F -e "$SENDER_WARN_TEXT" "$TMP/stderr.after" | tail -n 1)" || true
+  [[ "$line" == *"$SENDER_WARN_TEXT"*"; status $1 and "* ]] || fail "$check" "got: ${line}"
+  pass "$check"
+}
+
+# A trigger which a service does not allow is proxied like any other request, so
+# here, and only here, the upstream's own 404 is the reference of a failure path.
+# tent_harness_off has the guard off: the stray echo precedes that 404 and costs
+# its status, which ResponseSender reports.
+check_refused_trigger() {
+  local reference="$TMP/reference.refused" expected="$TMP/body.expected"
+  local check="trigger refused when not allowed"
+
+  REQUEST_PATH="${FAIL_PATH_PREFIX}${REFUSED_TRIGGER}"
+  SERVICE="$UPSTREAM_SERVICE"
+  RESPONSE="$reference"
+  fetch "http://httpbin${REQUEST_PATH}" "$reference" ||
+    fail "upstream reference answered" "$(cat "$reference.err")"
+  expect_status 404
+
+  SERVICE=tent_harness_off
+  CHECK_PREFIX="${check}: "
+  stderr_log "$SERVICE" >"$TMP/stderr.before"
+  request_service "$FAILURE_MAX_TIME"
+  {
+    printf '%s\n' "$STRAY_ECHO"
+    cat "$reference.body"
+  } >"$expected"
+  expect_body "$expected" "body is the echo followed by the upstream body"
+  expect_status 200
+  expect_new_stderr_line "$SENDER_WARN_TEXT"
+  expect_dropped_status 404
+  CHECK_PREFIX=""
+  pass "$check"
 }
 
 # --- Run ---------------------------------------------------------------------
@@ -820,14 +888,25 @@ for REQUEST_PATH in "${REQUEST_PATHS[@]}"; do
   done
 done
 
-# No upstream reference: the upstream could only answer a 404, which proves
-# nothing. The expected answer of a guarded service is the fixture.
+health_reference="$TMP/reference.health"
+SERVICE="$UPSTREAM_SERVICE"
+REQUEST_PATH="$HEALTH_PATH"
+RESPONSE="$health_reference"
+fetch "http://httpbin${REQUEST_PATH}" "$health_reference" ||
+  fail "upstream reference answered" "$(cat "$health_reference.err")"
+check_reference "$health_reference"
+
+# No upstream reference for the failure paths: the upstream could only answer a
+# 404, which proves nothing. The expected answer of a guarded service is the
+# fixture.
 for trigger in "${FAILURE_TRIGGERS[@]}"; do
   REQUEST_PATH="${FAIL_PATH_PREFIX}${trigger}"
 
   for SERVICE in $TENT_SERVICES; do
     # tent_harness_off allows exception only (see docker-compose.yml).
     [[ "$SERVICE" != tent_harness_off || "$trigger" == exception ]] || continue
-    check_failure "$trigger"
+    check_failure "$trigger" "$health_reference"
   done
 done
+
+check_refused_trigger
