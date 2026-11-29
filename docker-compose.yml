@@ -143,6 +143,7 @@ services:
     environment:
       LOG_LEVEL: error
       TENT_HARNESS_EMIT: "warning,echo"
+      TENT_HARNESS_FAIL: "exception,error,fatal,oom,swallow,exit"
 
   tent_harness_log:
     <<: *harness_prod
@@ -150,6 +151,7 @@ services:
       LOG_LEVEL: debug
       TENT_OUTPUT_GUARD: "log"
       TENT_HARNESS_EMIT: "warning,echo"
+      TENT_HARNESS_FAIL: "exception,error,fatal,oom,swallow,exit"
 
   tent_harness_off:
     <<: *harness_prod
@@ -157,6 +159,7 @@ services:
       LOG_LEVEL: warn
       TENT_OUTPUT_GUARD: "off"
       TENT_HARNESS_EMIT: "warning,echo"
+      TENT_HARNESS_FAIL: "exception"
 
   tent_harness_dev_off:
     <<: *harness_dev
@@ -164,12 +167,14 @@ services:
       LOG_LEVEL: error
       TENT_OUTPUT_GUARD: "off"
       TENT_HARNESS_EMIT: "warning,echo"
+      TENT_HARNESS_FAIL: "exception,error,fatal,oom,swallow,exit"
 
   tent_harness_dev_guard:
     <<: *harness_dev
     environment:
       LOG_LEVEL: error
       TENT_HARNESS_EMIT: "warning,echo"
+      TENT_HARNESS_FAIL: "exception,error,fatal,oom,swallow,exit"
 
   harness_client:
     image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
