@@ -62,4 +62,4 @@ Owned by the `harness` agent. It is test code only and stays outside every image
 | Subdirectory / File | Description |
 |--------------------|-------------|
 | `run.sh` | Orchestrator: brings the harness services up, sends the requests, asserts, and tears down. |
-| `configuration/` | Tent configuration and stray-output middleware mounted into the harness services. |
+| `configuration/` | Tent configuration and the stray-output and failure-trigger middleware mounted into the harness services. |
