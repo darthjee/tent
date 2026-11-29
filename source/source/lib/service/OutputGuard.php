@@ -330,23 +330,60 @@ final class OutputGuard
         }
         $this->shutdownHandled = true;
 
-        $fatal = $lastError !== null && ($lastError['type'] & self::FATAL_ERRORS) !== 0;
-        if ($this->completed && !$fatal) {
+        $fatalError = $this->fatalError($lastError);
+        if ($this->completed && $fatalError === null) {
             return;
         }
 
         if (!$this->completed) {
-            $this->closed = true;
-            $this->closeBuffers(false);
-            $this->reportInvalidValue();
+            $this->abandonBuffers();
         }
 
+        $this->answerFailure($fatalError);
+    }
+
+    /**
+     * Returns the given error when it is a fatal one.
+     *
+     * @param array|null $lastError Result of `error_get_last()`.
+     * @return array|null The same error, or null when there is none or it is not fatal.
+     */
+    private function fatalError(?array $lastError): ?array
+    {
+        if ($lastError === null || ($lastError['type'] & self::FATAL_ERRORS) === 0) {
+            return null;
+        }
+
+        return $lastError;
+    }
+
+    /**
+     * Drops the output buffered by a request that never completed, and reports
+     * what is still pending to the log.
+     *
+     * @return void
+     */
+    private function abandonBuffers(): void
+    {
+        $this->closed = true;
+        $this->closeBuffers(false);
+        $this->reportInvalidValue();
+    }
+
+    /**
+     * Answers a 500, unless the headers were already sent, and logs the failure.
+     *
+     * @param array|null $error Fatal error that ended the request, if any.
+     * @return void
+     */
+    private function answerFailure(?array $error): void
+    {
         $headersSent = ($this->headersSent)();
         if (!$headersSent) {
             $this->responder->respond();
         }
 
-        $this->reportFailure($fatal ? $lastError : null, $headersSent);
+        $this->reportFailure($error, $headersSent);
     }
 
     /**
