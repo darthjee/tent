@@ -55,7 +55,8 @@ final class ServerErrorResponder
      * @param callable|null $headerRemover Callable receiving no argument.
      *                                     Defaults to PHP's `header_remove()`.
      * @param callable|null $statusEmitter Callable receiving `(int $code)`.
-     *                                     Defaults to PHP's `http_response_code()`.
+     *                                     Defaults to PHP's `http_response_code()`, after
+     *                                     replacing the status line with the 500 one.
      * @param callable|null $headerEmitter Callable receiving `(string $line)`.
      *                                     Defaults to PHP's `header()`.
      */
@@ -68,6 +69,9 @@ final class ServerErrorResponder
             header_remove();
         };
         $this->statusEmitter = $statusEmitter ?? static function (int $code): void {
+            // A status line set through header('HTTP/...') survives header_remove()
+            // and wins over http_response_code(), so it has to be replaced.
+            header('HTTP/1.1 500 Internal Server Error');
             http_response_code($code);
         };
         $this->headerEmitter = $headerEmitter ?? static function (string $line): void {
