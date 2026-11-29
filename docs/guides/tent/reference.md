@@ -225,11 +225,15 @@ In `log` mode, a request which printed stray output logs the number of bytes dro
 - The excerpt holds the first 200 bytes, followed by `…(truncated)` when more was dropped. Tent writes newlines, carriage returns and tabs as `\n`, `\r` and `\t`, and other control characters as `\xHH`. Apache then escapes backslashes and non-ASCII bytes, so its log shows a newline as `\\n` and `…` as `\xe2\x80\xa6`.
 - Neither line is written when there was no stray output. They do not say which file printed it; only the [headers-sent line](#headers-already-sent), for output which already cost the response its headers, names a location.
 - The lines are also written when the request [fails](#failed-requests), before the [failure lines](#failure-log-lines). After memory exhaustion PHP drops its output buffers itself, so the lines can be missing.
-- If your code closes the guard's buffer (for example, with an `ob_end_clean()` which has no matching `ob_start()`), whatever is printed afterwards reaches the client. When the request then completes, `log` mode writes:
+- If your code closes the guard's buffer (for example, with an `ob_end_clean()` which has no matching `ob_start()`), whatever is printed afterwards reaches the client. When the request then completes, or fails, `log` mode writes:
 
 ```text
 [WARN] OutputGuard buffer was closed before the response was sent; stray output may have reached the client
 ```
+
+- On a failed request, this closed-buffer line comes before the [failure lines](#failure-log-lines).
+- It is not written when PHP itself drops the guard's buffer after memory exhaustion. If your code had already closed that buffer before the memory ran out, the line is written.
+- It is not written either if your code opens a new output buffer after closing the guard's, and the new one is still open when the request ends, even though output may have reached the client.
 
 > **Warning:** the excerpt may contain sensitive data. A `var_dump()` of a request or of the configuration can print `Authorization` headers, cookies or credentials. The excerpt is logged at `debug` level, and `LOG_LEVEL` defaults to `debug`. Set `LOG_LEVEL=info` or higher to remove it: with `info` or `warn`, the byte-count line stays. With `error`, the byte-count line, the closed-buffer line, the unknown-value warning and the [headers-sent line](#headers-already-sent) are not written either; only the `error` [failure lines](#failure-log-lines) remain. `LOG_LEVEL` values are lowercase.
 
