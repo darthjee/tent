@@ -51,6 +51,11 @@ use Tent\Models\Response;
  *
  * class AddPoweredByHeaderMiddleware extends Middleware
  * {
+ *     public static function build(array $attributes): self
+ *     {
+ *         return new self();
+ *     }
+ *
  *     public function processResponse(Response $response): Response
  *     {
  *         $response->setHeader('X-Powered-By', 'Tent');
