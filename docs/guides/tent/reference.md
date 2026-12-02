@@ -7,9 +7,10 @@
 | `/var/www/html/configuration/` | PHP rule files (mount your config here)      |
 | `/var/www/html/static/`        | Static files served by `StaticFileHandler`   |
 | `./cache` (default, relative)  | File cache written by `FileCacheMiddleware`  |
-| `/etc/apache2/tent.d/`         | Apache overrides (`*.conf`; mount a file or a directory), for example for the [access log](#access-log), the [PHP log level](#overriding-the-defaults) and the [server identity](#server-identity). Loads last in `conf-enabled`, so it wins over `TENT_ACCESS_LOG_FORMAT`, the image's other Apache settings and the distribution's `conf-enabled` settings |
+| `/etc/apache2/tent.d/`         | Apache overrides (`*.conf`; mount a file or a directory), for example for the [access log](#access-log), the [error log](#error-log), the [PHP log level](#overriding-the-defaults) and the [server identity](#server-identity). Loads last in `conf-enabled`, so it wins over `TENT_ACCESS_LOG_FORMAT`, `TENT_ERROR_LOG_FORMAT`, the image's other Apache settings and the distribution's `conf-enabled` settings |
 | `/usr/local/etc/php/conf.d/tent.ini` | Production PHP settings shipped by the `darthjee/tent` image. Do not mount over it; add a [`zz-*.ini` file](#overriding-the-defaults) |
 | `/etc/apache2/conf-enabled/00-tent-0-php-log-level.conf` | Log level shipped by the `darthjee/tent` image (`LogLevel warn php:info`). Override it through `/etc/apache2/tent.d/` |
+| `/etc/apache2/conf-enabled/00-tent-error-log.conf` | [Error-log format](#error-log) shipped by the `darthjee/tent` image (no `Referer`). Override it through `/etc/apache2/tent.d/` |
 | `/etc/apache2/conf-enabled/zz-tent-0-server-identity.conf` | [Server identity](#server-identity) shipped by the `darthjee/tent` image (`ServerTokens Prod`, `ServerSignature Off`). Override it through `/etc/apache2/tent.d/` |
 
 ## Handlers
@@ -93,7 +94,7 @@ Each preset logs the same request, `GET /probe?token=SMOKE` with `Referer: http:
 
 ### Drop-in overrides
 
-Tent loads every `*.conf` file in `/etc/apache2/tent.d/` last in Apache's `conf-enabled`, after both the image's and the distribution's files. So **a drop-in always wins** over `TENT_ACCESS_LOG_FORMAT`, the image's [log level](#overriding-the-defaults) and [server identity](#server-identity), and the distribution's `conf-enabled` settings.
+Tent loads every `*.conf` file in `/etc/apache2/tent.d/` last in Apache's `conf-enabled`, after both the image's and the distribution's files. So **a drop-in always wins** over `TENT_ACCESS_LOG_FORMAT`, [`TENT_ERROR_LOG_FORMAT`](#error-log), the image's [log level](#overriding-the-defaults) and [server identity](#server-identity), and the distribution's `conf-enabled` settings.
 
 To change the format, redefine the `combined` and `vhost_combined` format names. The image's virtual host already logs through `combined`, so declaring a new format name with another global `CustomLog` does not replace its line.
 
@@ -117,7 +118,58 @@ The `safe` preset does not remove every sensitive value:
 - **Tokens in the path** (for example `/reset/<token>`) are still logged. If your routes carry secrets, use a drop-in format that leaves the path (`%U`) out.
 - **Client address** (`%h`) is personal data. When Tent sits behind a reverse proxy, it is the proxy's address, not the end user's.
 - **HTTP Basic user name** (`%u`): when a request sends `Authorization: Basic`, its user name is logged, although Apache authentication is not configured. The password is not logged. If your clients send an API key as the user name, use a drop-in format without `%u`.
-- **Apache error log** (stderr): neither the presets nor `LogFormat` change it. Apache appends `referer: <value>`, query string included, to the error-log lines written while serving a request that sent that header. This includes the [PHP diagnostics](#php-error-output) and the messages Tent writes at any `LOG_LEVEL`.
+- **Apache error log** (stderr): from 1.5.0, its [default format](#error-log) omits the `Referer`. Still logged: the client address; request data inside Apache's own messages (for example `AH00126: Invalid URI in request GET /x?token=...` for a malformed request, query string included); and the [PHP diagnostics](#php-error-output) (error messages, stack-trace argument values). Restoring Apache's stock format (`TENT_ERROR_LOG_FORMAT=stock`, or a drop-in) brings the `Referer`, query string included, back.
+- **Upstream logs:** Tent still forwards the `Referer` header upstream, so the upstream's own logs may record it. That is outside Tent's control.
+
+## Error log
+
+Apache writes its error log, which also carries Tent's own messages and the [PHP diagnostics](#php-error-output), to the container's stderr (`docker logs`). The settings below are available in the `darthjee/tent` image from **1.5.0**. They configure the image, so they are not `configuration/` rules, and they have no effect on `dev_tent` or `tent-test`.
+
+Apache's stock format appends `, referer: <value>`, query string included, to every line written while serving a request that sent that header: Tent's messages at any `LOG_LEVEL`, PHP notices and warnings, and Apache's own request-level messages. OAuth `code`/`state` or password-reset tokens in a callback URL would reach the logs that way. The default format leaves it out.
+
+### `TENT_ERROR_LOG_FORMAT`
+
+This environment variable selects a named preset, independently of `TENT_ACCESS_LOG_FORMAT`. It does not accept a format string; use a [drop-in file](#error-log-overrides) for a custom format.
+
+| Value | Error-log line |
+|-------|----------------|
+| `safe` (default, also used when unset or empty) | Apache's stock fields without the `Referer` |
+| `stock` | Apache's compiled-in format, with the `, referer: <value>` suffix |
+
+`stock` reintroduces the `Referer` leak, query string included.
+
+Any other value (values are case-sensitive) stops the container at startup, with exit code `1` and this message on stderr:
+
+```text
+TENT_ERROR_LOG_FORMAT: invalid preset '<value>' (accepted: safe, stock)
+```
+
+### Safe error format
+
+```apache
+ErrorLogFormat "[%{u}t] [%-m:%l] [pid %P:tid %{g}T] %7F: %E: [client\ %a] %M"
+```
+
+Apart from the removed suffix, each line is the one stock Apache prints: the time, module and level, process and thread id, source file (at `LogLevel debug` only), error status (when there is one), client address (on lines written for a request) and the message. Lines without a request, such as startup messages, have no `[client ...]` field, as with the stock format.
+
+Each preset logs Tent's message for the same request, `GET /probe?token=SMOKE` with `Referer: http://x/?ref=LEAK`, as follows:
+
+```text
+# safe
+[<time>] [php:notice] [pid <pid>:tid <tid>] [client <address>:<port>] [DEBUG] [404] - no rules matched \xe2\x80\x94 method: GET, uri: /probe
+
+# stock
+[<time>] [php:notice] [pid <pid>:tid <tid>] [client <address>:<port>] [DEBUG] [404] - no rules matched \xe2\x80\x94 method: GET, uri: /probe, referer: http://x/?ref=LEAK
+```
+
+### Error-log overrides
+
+- An `ErrorLogFormat` in a [`/etc/apache2/tent.d/`](#drop-in-overrides) drop-in wins over both presets. A drop-in can only approximate Apache's compiled-in format, which has no `ErrorLogFormat` equivalent; use `TENT_ERROR_LOG_FORMAT=stock` for the real one. A drop-in format with `%{Referer}i` reintroduces the leak.
+- An `ErrorLogFormat` inside a `VirtualHost` also wins, for that virtual host.
+- A file of your own in `/etc/apache2/conf-enabled/` which sorts before `00-tent-error-log.conf` is overridden by it, since the last server-level `ErrorLogFormat` wins. Use `tent.d/` instead.
+- An invalid `TENT_ERROR_LOG_FORMAT` value stops the container even when a drop-in is mounted.
+
+The format does not reach lines Apache writes before it has read its configuration (they have no request, so no `Referer`), nor a PHP `error_log=/path` setting, with which PHP writes the file itself.
 
 ## Server identity
 
@@ -392,7 +444,7 @@ Mount it with `-v ./log-level.conf:/etc/apache2/tent.d/log-level.conf:ro`.
 
 ### Log access and rotation
 
-- **Restrict access to the logs.** Diagnostics may include server paths and request data: error messages, upstream URLs, the client address, the `Referer` header (query string included) and, in the stack trace of an uncaught exception, argument values. `LOG_LEVEL` does not remove PHP's own lines, error messages included.
+- **Restrict access to the logs.** Diagnostics may include server paths and request data: error messages, upstream URLs, the client address, the request line of malformed requests Apache rejects (query string included) and, in the stack trace of an uncaught exception, argument values. Setups that restore Apache's stock [error-log format](#error-log) also log the `Referer` header, query string included. `LOG_LEVEL` does not remove PHP's own lines, error messages included.
 - **Configure log rotation.** Docker's default `json-file` logging driver does not rotate logs. A client which can trigger a warning on every request produces at least one log line per request, which can fill the host disk.
 
 With `docker run`:

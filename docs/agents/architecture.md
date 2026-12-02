@@ -274,11 +274,21 @@ The Apache access log is a separate stream from the PHP `Logger`. Apache writes 
 
 See the [Tent reference guide](../guides/tent/reference.md) for the consumer-facing documentation.
 
+#### Apache error log
+
+Apache's stock error-log format appends `, referer: <value>` (query string included) to every line with a request context, `Logger` output and PHP diagnostics included. The published `darthjee/tent` image replaces it:
+
+- `TENT_ERROR_LOG_FORMAT` selects a named preset: `safe` (default when unset or empty; Apache's stock fields without the `Referer`) or `stock` (Tent sets no `ErrorLogFormat`, so Apache uses its compiled-in format). Any other value stops Apache from starting. It is validated in `dockerfiles/tent/apache/envvars-tent.sh`, next to `TENT_ACCESS_LOG_FORMAT`.
+- The format lives in `/etc/apache2/conf-enabled/00-tent-error-log.conf` (source: `dockerfiles/tent/apache/00-tent-error-log.conf`), which must sort before `zz-tent-1-overrides.conf` so a `tent.d/` drop-in setting `ErrorLogFormat` still wins.
+- Rule: apart from the removed suffix, every line must be byte-for-byte what stock Apache prints (stock prints `[pid N:tid N]` even under `mpm_prefork`, hence `%{g}T`). `check_error_log` in `scripts/build_docker_image.sh` enforces it by comparing the `safe` and `stock` lines of the same request and of the AH00163 startup line, so a base-image change to the stock format fails the build.
+
+See [Error log](../guides/tent/reference.md#error-log) in the reference guide for the consumer-facing documentation.
+
 #### PHP error output
 
 `ResponseSender` emits status and headers only after the whole pipeline has run, so a PHP diagnostic printed during a request would corrupt the response: body prefixed, headers dropped, status forced to 200. `OutputGuard` prevents this in code; as a second layer, the published `darthjee/tent` image logs diagnostics instead of displaying them:
 
-- `/usr/local/etc/php/conf.d/tent.ini` (source: `dockerfiles/tent/php/tent.ini`) sets `display_errors = Off`, `log_errors = On`, `expose_php = Off` (see [Server identity](#server-identity)) and the upload limits. `error_log` is left unset, so under mod_php engine diagnostics go to the Apache error log, which is linked to stderr. That is the same stream as the PHP `Logger`'s `error_log()` output.
+- `/usr/local/etc/php/conf.d/tent.ini` (source: `dockerfiles/tent/php/tent.ini`) sets `display_errors = Off`, `log_errors = On`, `expose_php = Off` (see [Server identity](#server-identity)) and the upload limits. `error_log` is left unset, so under mod_php engine diagnostics go to the Apache error log, which is linked to stderr. That is the same stream as the PHP `Logger`'s `error_log()` output. The line format of that log is set by `00-tent-error-log.conf` (see [Apache error log](#apache-error-log)).
 - `/etc/apache2/conf-enabled/00-tent-0-php-log-level.conf` (source: `dockerfiles/tent/apache/00-tent-0-php-log-level.conf`) sets `LogLevel warn php:info`. Without it, deprecations are dropped. The file name must sort before `zz-tent-1-overrides.conf`, which includes `tent.d`, so that a drop-in there can still override the level.
 
 | Prefix on stderr | What is logged with it |
