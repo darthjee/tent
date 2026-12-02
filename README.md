@@ -8,9 +8,9 @@ Tent is an intelligent PHP-based proxy server that can route requests to backend
 
 ![tent](https://raw.githubusercontent.com/darthjee/tent/master/tent.png)
 
-**Current Version:** [1.4.0](https://github.com/darthjee/tent/releases/tag/1.4.0)
+**Current Version:** [1.5.0](https://github.com/darthjee/tent/releases/tag/1.5.0)
 
-**Next Release:** [1.4.1](https://github.com/darthjee/tent/compare/1.4.0...main)
+**Next Release:** [1.5.1](https://github.com/darthjee/tent/compare/1.5.0...main)
 
 ## Documentation
 
