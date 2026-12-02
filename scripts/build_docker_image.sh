@@ -33,14 +33,15 @@ image_config() {
   local image="$1"
   EXTRA_BUILD_CONTEXT=""
   # Per-image check extras (empty unless set in the image's branch below):
-  # extensions/composer for dev_tent-base; deploy tooling, Apache access log,
-  # PHP log level, PHP diagnostics handling and server identity (no runtime
-  # versions advertised) for tent; the expected display_errors setting (off in
-  # production, on in the dev and test images).
+  # extensions/composer for dev_tent-base; deploy tooling, Apache access and
+  # error logs, PHP log level, PHP diagnostics handling and server identity
+  # (no runtime versions advertised) for tent; the expected display_errors
+  # setting (off in production, on in the dev and test images).
   CHECK_EXTENSIONS=""
   CHECK_COMPOSER=""
   CHECK_DEPLOY=""
   CHECK_ACCESS_LOG=""
+  CHECK_ERROR_LOG=""
   CHECK_DISPLAY_ERRORS=""
   CHECK_PHP_LOG_LEVEL=""
   CHECK_PHP_DIAGNOSTICS=""
@@ -57,6 +58,7 @@ image_config() {
       EXTRA_BUILD_CONTEXT="tent-assets=dockerfiles/tent"
       CHECK_DEPLOY=true
       CHECK_ACCESS_LOG=true
+      CHECK_ERROR_LOG=true
       CHECK_DISPLAY_ERRORS=off
       CHECK_PHP_LOG_LEVEL=true
       CHECK_PHP_DIAGNOSTICS=true
@@ -353,6 +355,249 @@ check_access_log() (
   run_access_log_case "$ref" -e EXPECT=combined -e TENT_ACCESS_LOG_FORMAT=combined
   run_access_log_case "$ref" -e EXPECT=dropin -e TENT_ACCESS_LOG_FORMAT=combined \
     -v "${dropin_dir}/tent.d:/etc/apache2/tent.d:ro"
+)
+
+# Error-log contract for the tent image: TENT_ERROR_LOG_FORMAT selects the
+# preset (safe, the default, is Apache's stock format without the
+# ", referer: <value>" suffix; stock is Apache's compiled-in format) and a
+# /etc/apache2/tent.d drop-in always wins. Starts Apache as the image's default
+# user, sends one probe request with a Referer and asserts on the error-log
+# lines (the ones starting with "[") according to $EXPECT:
+#   safe     no line leaks the Referer; Tent's line keeps level, pid and client
+#   stock    the request lines end with ", referer: http://x/?ref=LEAK"
+#   dropin   Tent's line uses the drop-in format (DROPIN %M)
+#   invalid  Apache refuses to start, listing the accepted values
+#   order    no Apache run: the conf loads before the overrides conf
+# With EXPECT_WARN set, a configure.php raising a warning is mounted and its
+# [php:warn] line is asserted on too. For safe and stock, the request lines and
+# the AH00163 startup line are printed on stdout, normalised (no timestamp,
+# pid, tid or client port, no referer suffix), between markers, so the caller
+# can compare both presets. Runs without set -e so every failure is collected
+# and reported together.
+read -r -d '' CHECK_ERROR_LOG_SH <<'SH' || true
+failures=()
+log=/tmp/out
+conf_dir=/etc/apache2/conf-enabled
+error_conf=00-tent-error-log.conf
+overrides_conf=zz-tent-1-overrides.conf
+tent_line=""
+warn_line=""
+startup_line=""
+ready=""
+apache_pid=""
+
+# In foreground mode Apache signals its whole process group on shutdown, which
+# includes this script.
+trap ':' TERM
+
+# Strips what legitimately differs between runs and presets: the timestamp,
+# pid/tid values (keeping whether a tid is printed), the client port and the
+# stock referer suffix.
+normalise() {
+  sed -E \
+    -e 's/^\[[^]]*\]//' \
+    -e 's/\[pid [0-9]+\]/[pid N]/' \
+    -e 's/\[pid [0-9]+:tid [0-9]+\]/[pid N:tid N]/' \
+    -e 's/\[client ([^]]*):[0-9]+\]/[client \1:PORT]/' \
+    -e 's/, referer: .*$//'
+}
+
+case "${EXPECT:-}" in
+  order)
+    [ -f "$conf_dir/$error_conf" ] || failures+=("missing: $conf_dir/$error_conf")
+    # C locale order is the order Apache includes the files in.
+    order="$(LC_ALL=C ls "$conf_dir/" | grep -xF -e "$error_conf" -e "$overrides_conf" | tr '\n' ' ')"
+    [ "$order" = "$error_conf $overrides_conf " ] \
+      || failures+=("$conf_dir: expected $error_conf before $overrides_conf, got: ${order:-neither}")
+    ;;
+  safe|stock|dropin|invalid)
+    apache2-foreground >>"$log" 2>&1 &
+    apache_pid=$!
+
+    # Poll until Apache answers (any status), giving up early if it exits.
+    for _ in $(seq 1 150); do
+      if curl -s -o /dev/null --max-time 10 http://localhost/; then
+        ready=true
+        break
+      fi
+      kill -0 "$apache_pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    ;;
+  *)
+    failures+=("unknown EXPECT: ${EXPECT:-unset}")
+    ;;
+esac
+
+if [ "${EXPECT:-}" = invalid ]; then
+  if [ -n "$ready" ]; then
+    failures+=("Apache started with TENT_ERROR_LOG_FORMAT=${TENT_ERROR_LOG_FORMAT-<unset>}")
+  else
+    message="TENT_ERROR_LOG_FORMAT: invalid preset '${TENT_ERROR_LOG_FORMAT}' (accepted: safe, stock)"
+    grep -qF "$message" "$log" || failures+=("expected the error: $message")
+  fi
+elif [ -n "$apache_pid" ]; then
+  if [ -n "$ready" ]; then
+    curl -s -o /dev/null --max-time 10 -H 'Referer: http://x/?ref=LEAK' \
+      'http://localhost/probe?token=SMOKE' || failures+=("probe request failed")
+
+    # Tent's Logger line for the probe; the drop-in format does not start
+    # with "[", the others do.
+    if [ "$EXPECT" = dropin ]; then
+      tent_pattern='^DROPIN .*no rules matched.*uri: /probe'
+    else
+      tent_pattern='^\[.*no rules matched.*uri: /probe'
+    fi
+
+    for _ in $(seq 1 50); do
+      tent_line="$(grep -E "$tent_pattern" "$log" | tail -n 1)"
+      if [ -n "$tent_line" ] && [ -n "${EXPECT_WARN:-}" ] && [ "$EXPECT" != dropin ]; then
+        # The [php:warn] line of the same request (same client address).
+        client="$(printf '%s\n' "$tent_line" | grep -oE '\[client [^]]+\]')"
+        warn_line="$(grep '^\[' "$log" | grep -F '[php:warn]' | grep -F "$client" | tail -n 1)"
+        [ -n "$warn_line" ] && break
+      elif [ -n "$tent_line" ]; then
+        break
+      fi
+      sleep 0.2
+    done
+    [ -n "$tent_line" ] || failures+=("no Tent line for /probe (no rules matched)")
+    if [ -n "${EXPECT_WARN:-}" ] && [ "$EXPECT" != dropin ]; then
+      [ -n "$warn_line" ] || failures+=("no [php:warn] line for /probe")
+    fi
+    startup_line="$(grep '^\[' "$log" | grep -F 'AH00163:' | head -n 1)"
+  else
+    failures+=("Apache did not become ready (user=$(id -un))")
+  fi
+
+  if [ -n "$tent_line" ]; then
+    suffix=', referer: http://x/?ref=LEAK'
+    case "$EXPECT" in
+      safe)
+        ! grep '^\[' "$log" | grep -qF -e 'LEAK' -e 'x/?ref' \
+          || failures+=("an error-log line contains the Referer (LEAK or x/?ref)")
+        pattern='^\[[^]]+\] \[php:notice\] \[pid [0-9]+(:tid [0-9]+)?\] \[client [^]]+\] .*\[DEBUG\] \[404\] - no rules matched.* uri: /probe$'
+        [[ "$tent_line" =~ $pattern ]] \
+          || failures+=("Tent's line: expected [<time>] [php:notice] [pid N:tid N] [client <addr>] [DEBUG] [404] - no rules matched ... uri: /probe")
+        [ -z "$startup_line" ] && failures+=("no AH00163 startup line")
+        [[ "$startup_line" != *'[client '* ]] || failures+=("the AH00163 startup line has a [client ...] field")
+        ;;
+      stock)
+        [[ "$tent_line" == *"$suffix" ]] \
+          || failures+=("Tent's line: expected the stock suffix '$suffix'")
+        if [ -n "$warn_line" ]; then
+          [[ "$warn_line" == *"$suffix" ]] \
+            || failures+=("[php:warn] line: expected the stock suffix '$suffix'")
+        fi
+        [ -z "$startup_line" ] && failures+=("no AH00163 startup line")
+        ;;
+      dropin)
+        [[ "$tent_line" != *LEAK* ]] || failures+=("Tent's line contains the Referer (LEAK)")
+        ;;
+    esac
+  fi
+
+  kill "$apache_pid" 2>/dev/null
+  wait "$apache_pid" 2>/dev/null
+fi
+
+case_name="EXPECT=${EXPECT:-unset}, TENT_ERROR_LOG_FORMAT=${TENT_ERROR_LOG_FORMAT-<unset>}, EXPECT_WARN=${EXPECT_WARN:-}"
+
+if [ "${#failures[@]}" -gt 0 ]; then
+  printf 'Error-log check FAILED: (%s)\n' "$case_name" >&2
+  printf '  - %s\n' "${failures[@]}" >&2
+  if [ -f "$log" ]; then
+    printf 'Apache output:\n' >&2
+    cat "$log" >&2
+  fi
+  exit 1
+fi
+
+case "$EXPECT" in
+  safe|stock)
+    echo "--- normalised error-log lines ---"
+    printf '%s\n' "$startup_line" | normalise
+    [ -n "$warn_line" ] && printf '%s\n' "$warn_line" | normalise
+    printf '%s\n' "$tent_line" | normalise
+    echo "--- end ---"
+    ;;
+esac
+
+echo "Error-log check OK ($case_name, $(id -un))"
+SH
+
+# Runs CHECK_ERROR_LOG_SH in a fresh container of <ref>; the remaining
+# arguments are extra "docker run" options. No --user: Apache runs as the
+# image's default user (app).
+run_error_log_case() {
+  local ref="$1"
+  shift
+
+  docker run --rm --platform "$PLATFORM" "$@" \
+    --entrypoint bash \
+    "$ref" \
+    -c "$CHECK_ERROR_LOG_SH"
+}
+
+# Prints the normalised lines found between the markers of a case's output.
+error_log_lines() {
+  sed -n '/^--- normalised error-log lines ---$/,/^--- end ---$/p' | sed '1d;$d'
+}
+
+# Runs every error-log case against <ref>, then compares the safe and stock
+# normalised lines: apart from the referer suffix, the safe format must print
+# exactly what Apache's compiled-in format does. The body is a subshell, so the
+# EXIT trap removing the temp dir stays local to this function.
+check_error_log() (
+  ref="$1"
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' EXIT
+
+  mkdir "${tmp_dir}/tent.d" "${tmp_dir}/configuration"
+  echo 'ErrorLogFormat "DROPIN %M"' > "${tmp_dir}/tent.d/zz-test.conf"
+  cat > "${tmp_dir}/configuration/configure.php" <<'PHP'
+<?php
+
+trigger_error('tent smoke warning', E_USER_WARNING);
+PHP
+  # Readable by the image's user (uid 1000), whatever the host umask is.
+  chmod 755 "$tmp_dir" "${tmp_dir}/tent.d" "${tmp_dir}/configuration"
+  chmod 644 "${tmp_dir}/tent.d/zz-test.conf" "${tmp_dir}/configuration/configure.php"
+
+  local configure=(-e EXPECT_WARN=true
+    -v "${tmp_dir}/configuration/configure.php:/var/www/html/configuration/configure.php:ro")
+  local out safe_lines empty_lines stock_lines
+
+  out="$(run_error_log_case "$ref" -e EXPECT=safe "${configure[@]}")"
+  echo "$out" | tail -n 1
+  safe_lines="$(echo "$out" | error_log_lines)"
+
+  out="$(run_error_log_case "$ref" -e EXPECT=safe -e TENT_ERROR_LOG_FORMAT= "${configure[@]}")"
+  echo "$out" | tail -n 1
+  empty_lines="$(echo "$out" | error_log_lines)"
+
+  out="$(run_error_log_case "$ref" -e EXPECT=stock -e TENT_ERROR_LOG_FORMAT=stock "${configure[@]}")"
+  echo "$out" | tail -n 1
+  stock_lines="$(echo "$out" | error_log_lines)"
+
+  local differential_ok=true
+  if [[ -z "$safe_lines" || "$safe_lines" != "$stock_lines" ]]; then
+    echo "Error-log check FAILED: safe and stock lines differ (beyond the referer suffix)" >&2
+    diff <(echo "$safe_lines") <(echo "$stock_lines") | sed 's/^/  /' >&2
+    differential_ok=""
+  fi
+  if [[ "$empty_lines" != "$safe_lines" ]]; then
+    echo "Error-log check FAILED: TENT_ERROR_LOG_FORMAT= and safe lines differ" >&2
+    diff <(echo "$safe_lines") <(echo "$empty_lines") | sed 's/^/  /' >&2
+    differential_ok=""
+  fi
+  [[ -n "$differential_ok" ]] || return 1
+  echo "Error-log check OK (safe matches stock without the referer suffix)"
+
+  run_error_log_case "$ref" -e EXPECT=dropin \
+    -v "${tmp_dir}/tent.d:/etc/apache2/tent.d:ro"
+  run_error_log_case "$ref" -e EXPECT=invalid -e TENT_ERROR_LOG_FORMAT=bogus
+  run_error_log_case "$ref" -e EXPECT=order
 )
 
 # PHP log-level contract for the tent image: the conf raising mod_php to info
@@ -689,6 +934,10 @@ check_image() {
 
   if [[ -n "$CHECK_ACCESS_LOG" ]]; then
     check_access_log "$ref"
+  fi
+
+  if [[ -n "$CHECK_ERROR_LOG" ]]; then
+    check_error_log "$ref"
   fi
 
   if [[ -n "$CHECK_PHP_LOG_LEVEL" ]]; then

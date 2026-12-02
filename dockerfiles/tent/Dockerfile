@@ -28,7 +28,8 @@ RUN apt-get update && apt-get install -y \
 COPY --chmod=0644 --from=tent-assets php/tent.ini /usr/local/etc/php/conf.d/tent.ini
 
 # Apache configuration: the php module log level (keeps PHP deprecations in
-# the error log), the access-log TENT_ACCESS_LOG_FORMAT presets, the server
+# the error log), the access-log TENT_ACCESS_LOG_FORMAT presets, the
+# error-log TENT_ERROR_LOG_FORMAT presets (no Referer by default), the server
 # identity (no version in Server or error pages) and the tent.d drop-in
 # directory. Written at build time (as root), since the image runs as app. The
 # tent-assets build context is dockerfiles/tent.
@@ -38,6 +39,7 @@ COPY --chmod=0644 --from=tent-assets php/tent.ini /usr/local/etc/php/conf.d/tent
 # so its values replace the defaults.
 COPY --from=tent-assets apache/00-tent-0-php-log-level.conf /etc/apache2/conf-enabled/00-tent-0-php-log-level.conf
 COPY --from=tent-assets apache/00-tent-access-log.conf /etc/apache2/conf-enabled/00-tent-access-log.conf
+COPY --from=tent-assets apache/00-tent-error-log.conf /etc/apache2/conf-enabled/00-tent-error-log.conf
 COPY --from=tent-assets apache/zz-tent-0-server-identity.conf /etc/apache2/conf-enabled/zz-tent-0-server-identity.conf
 COPY --from=tent-assets apache/zz-tent-1-overrides.conf /etc/apache2/conf-enabled/zz-tent-1-overrides.conf
 COPY --from=tent-assets apache/envvars-tent.sh /tmp/envvars-tent.sh
