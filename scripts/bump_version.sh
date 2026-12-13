@@ -7,7 +7,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 README="$ROOT_DIR/README.md"
 MAKEFILE="$ROOT_DIR/Makefile"
 COMPOSER_JSON="$ROOT_DIR/source/composer.json"
-GUIDE="$ROOT_DIR/docs/guides/README.md"
+GUIDE="$ROOT_DIR/docs/guides/tent/README.md"
 
 if [[ $# -ge 1 ]]; then
   VERSION="$1"

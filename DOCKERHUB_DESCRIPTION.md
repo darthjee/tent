@@ -179,7 +179,7 @@ services:
 
 ## More Information
 
-- **[How to Use darthjee/tent](https://github.com/darthjee/tent/blob/main/docs/guides/README.md)** — Complete integration guide: Docker setup, all request handlers, cache configuration, Host header handling, middlewares, and full examples
+- **[How to Use darthjee/tent](https://github.com/darthjee/tent/blob/main/docs/guides/tent/README.md)** — Complete integration guide: Docker setup, all request handlers, cache configuration, Host header handling, middlewares, and full examples
 - **[PHP error output](https://github.com/darthjee/tent/blob/main/docs/guides/tent/reference.md#php-error-output)** — Log prefixes, PHP and log-level overrides, log rotation, and the upgrade note
 - See the [README](https://github.com/darthjee/tent) for development instructions and advanced configuration.
 - Issues and contributions are welcome!
