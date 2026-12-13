@@ -89,4 +89,4 @@ Configuration::buildRule([
 ]);
 ```
 
-[← Back to How to Use darthjee/tent](../how-to-use-tent.md)
+[← Back to How to Use darthjee/tent](../README.md)

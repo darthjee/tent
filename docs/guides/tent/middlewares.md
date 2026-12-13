@@ -211,7 +211,7 @@ The refresh is a direct request to `host`, replaying the request which hit the s
 **What is stored**
 
 - Any `2xx` response of a refresh which did not [fail](#failed-refreshes) is stored: `FileCacheMiddleware`'s `matchers` (`cacheCodes` on `default_proxy`), `require_cache_header` and a `skip_cache_header` in the response are ignored.
-- Neither the handler nor any `processResponse()` is applied before storing, so the processing of a custom handler (see [`class` override](../../request-handlers.md#using-class-instead-of-type)) is lost on a refreshed entry. Response middlewares still run on every response served.
+- Neither the handler nor any `processResponse()` is applied before storing, so the processing of a custom handler (see [`class` override](https://github.com/darthjee/tent/blob/main/docs/request-handlers.md#using-class-instead-of-type)) is lost on a refreshed entry. Response middlewares still run on every response served.
 - A response with neither `Content-Length` nor chunked encoding ends when the upstream closes the connection. If it is closed cleanly before the body is complete, no transport error is reported, and a truncated `2xx` body replaces the entry.
 
 **Timing**
@@ -282,7 +282,7 @@ Filters the request's query string against a configured list of parameter names,
 
 Only top-level parameter names are matched — listing `a` matches both `a[]=1` (array-style) and `a[b]=1` (nested-key style). Parameters not present in the query string have no effect, and a request with no query string is left unchanged.
 
-Place it **before** `FileCacheMiddleware` so the cache key (derived by `QueryRequestHasher`) reflects the already-filtered query string. `default_proxy`'s `filter_query_params` option does this automatically — see [Request Handlers](../../request-handlers.md#defaultproxyrequesthandler-default_proxy).
+Place it **before** `FileCacheMiddleware` so the cache key (derived by `QueryRequestHasher`) reflects the already-filtered query string. `default_proxy`'s `filter_query_params` option does this automatically — see [Request Handlers](./request-handlers.md#default_proxy--recommended-proxy-handler).
 
 ---
 
@@ -349,4 +349,4 @@ Rewrites the request path with a regex replacement and returns a `302` response 
 
 If the regex matches, the middleware sets a `Location` header and short-circuits handler execution.
 
-[← Back to How to Use darthjee/tent](../how-to-use-tent.md)
+[← Back to How to Use darthjee/tent](../README.md)
