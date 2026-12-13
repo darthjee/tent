@@ -7,7 +7,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 README="$ROOT_DIR/README.md"
 MAKEFILE="$ROOT_DIR/Makefile"
 COMPOSER_JSON="$ROOT_DIR/source/composer.json"
-HOW_TO_USE="$ROOT_DIR/docs/guides/how-to-use-tent.md"
+GUIDE="$ROOT_DIR/docs/guides/README.md"
 
 if [[ $# -ge 1 ]]; then
   VERSION="$1"
@@ -40,7 +40,7 @@ sed -i '' \
 
 sed -i '' \
   "s|\*\*Minimum version:\*\* \[.*\](https://github.com/darthjee/tent/releases/tag/.*)|**Minimum version:** [$VERSION](https://github.com/darthjee/tent/releases/tag/$VERSION)|" \
-  "$HOW_TO_USE"
+  "$GUIDE"
 
 sed -i '' \
   "s|\*\*Next Release:\*\* \[.*\](https://github.com/darthjee/tent/compare/.*)|**Next Release:** [$NEXT_VERSION](https://github.com/darthjee/tent/compare/$VERSION...main)|" \

@@ -552,4 +552,4 @@ When you upgrade a `darthjee/tent` image which did not have the [server identity
 
 - **The development and test images are unchanged** by these settings.
 
-[← Back to How to Use darthjee/tent](../how-to-use-tent.md)
+[← Back to How to Use darthjee/tent](../README.md)
