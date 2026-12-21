@@ -493,7 +493,7 @@ return new Response([
 - Calling `header()` directly, or writing or streaming straight to the output (`readfile()`, `php://output`, `flush()`), is unsupported.
 - Do not end the request with `exit` or `die`, and catch the exceptions you want to answer yourself. Unless `TENT_OUTPUT_GUARD=off`, an escaping exception, fatal error or `exit` makes Tent answer `500 Internal Server Error` with `Cache-Control: no-store`, without the error message, provided the headers were not sent yet.
 
-See [Stray output](guides/tent/reference.md#stray-output) and [Failed requests](guides/tent/reference.md#failed-requests) in the reference.
+See [Stray output](guides/tent/reference/stray-output.md#stray-output) and [Failed requests](guides/tent/reference/stray-output.md#failed-requests) in the reference.
 
 ---
 

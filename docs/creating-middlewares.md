@@ -424,7 +424,7 @@ Every byte of the response must go through the `Response`: its status, headers a
 - Calling `header()` directly, or writing or streaming straight to the output (`php://output`, `flush()`), is unsupported.
 - Do not end the request with `exit` or `die`: Tent treats it as a failure (see below).
 
-See [Stray output](guides/tent/reference.md#stray-output) in the reference.
+See [Stray output](guides/tent/reference/stray-output.md#stray-output) in the reference.
 
 ### Failures
 
@@ -446,7 +446,7 @@ $request->setResponse(new Response([
 ]));
 ```
 
-See [Failed requests](guides/tent/reference.md#failed-requests) in the reference.
+See [Failed requests](guides/tent/reference/stray-output.md#failed-requests) in the reference.
 
 ### Performance Considerations
 
