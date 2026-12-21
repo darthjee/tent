@@ -7,7 +7,7 @@ use Tent\Models\ProcessingRequest;
 use Tent\Models\Response;
 
 /**
- * Mirrors the "Complete Example" of docs/creating-middlewares.md.
+ * Mirrors the "Complete Example" of docs/creating-middlewares/custom-middleware.md.
  *
  * Keep it in sync with that example, so the documented code stays covered by tests.
  */
