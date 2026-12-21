@@ -144,7 +144,7 @@ PHP diagnostics (errors, warnings, notices and deprecations) are written to the 
 - To change PHP settings, mount a `zz-<name>.ini` file into `/usr/local/etc/php/conf.d/`. Do not mount over `tent.ini`: that replaces the whole production configuration and shows diagnostics in responses again.
 - To change the Apache log level, mount a `*.conf` file into `/etc/apache2/tent.d/`.
 - Logs may contain server paths and request data. Restrict access to them and configure log rotation (Docker's default `json-file` driver does not rotate).
-- **Upgrading** from an image without these settings: expect new `[php:*]` lines on stderr, and move any `tent.ini` mount to a `zz-<name>.ini` file. See the [upgrade note](https://github.com/darthjee/tent/blob/main/docs/guides/tent/reference.md#upgrade-note).
+- **Upgrading** from an image without these settings: expect new `[php:*]` lines on stderr, and move any `tent.ini` mount to a `zz-<name>.ini` file. See the [upgrade note](https://github.com/darthjee/tent/blob/main/docs/guides/tent/reference/php-error-output.md#upgrade-note).
 
 ## Exposed Port
 
@@ -180,7 +180,7 @@ services:
 ## More Information
 
 - **[How to Use darthjee/tent](https://github.com/darthjee/tent/blob/main/docs/guides/tent/README.md)** — Complete integration guide: Docker setup, all request handlers, cache configuration, Host header handling, middlewares, and full examples
-- **[PHP error output](https://github.com/darthjee/tent/blob/main/docs/guides/tent/reference.md#php-error-output)** — Log prefixes, PHP and log-level overrides, log rotation, and the upgrade note
+- **[PHP error output](https://github.com/darthjee/tent/blob/main/docs/guides/tent/reference/php-error-output.md#php-error-output)** — Log prefixes, PHP and log-level overrides, log rotation, and the upgrade note
 - See the [README](https://github.com/darthjee/tent) for development instructions and advanced configuration.
 - Issues and contributions are welcome!
 

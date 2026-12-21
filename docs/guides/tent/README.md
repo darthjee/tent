@@ -20,4 +20,4 @@
 - [Static Files](static-files.md) — Where to place static assets and how to share a build-output volume with Tent.
 - [Complete Example Layout](complete-example.md) — A full project layout combining `docker-compose.yml`, configuration, and rule files.
 - [Extending Tent](extending-tent.md) — Mounting a custom `loader.php` to add matchers, middlewares, or handlers, and testing them with the `darthjee/tent-test` image.
-- [Reference](reference.md) — Quick-reference tables for container paths, handlers, middlewares, cache matchers, and rule matchers, plus the access-log settings (`TENT_ACCESS_LOG_FORMAT`, `/etc/apache2/tent.d/`), the stray-output guard (`TENT_OUTPUT_GUARD`) and PHP error output.
+- [Reference](reference.md) — Hub linking one section file per topic: quick-reference tables for container paths, handlers, middlewares, cache matchers, and rule matchers, plus the access-log settings (`TENT_ACCESS_LOG_FORMAT`, `/etc/apache2/tent.d/`), the error log, the server identity, the stray-output guard (`TENT_OUTPUT_GUARD`) and PHP error output.
