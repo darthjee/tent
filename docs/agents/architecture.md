@@ -282,7 +282,7 @@ Apache's stock error-log format appends `, referer: <value>` (query string inclu
 - The format lives in `/etc/apache2/conf-enabled/00-tent-error-log.conf` (source: `dockerfiles/tent/apache/00-tent-error-log.conf`), which must sort before `zz-tent-1-overrides.conf` so a `tent.d/` drop-in setting `ErrorLogFormat` still wins.
 - Rule: apart from the removed suffix, every line must be byte-for-byte what stock Apache prints (stock prints `[pid N:tid N]` even under `mpm_prefork`, hence `%{g}T`). `check_error_log` in `scripts/build_docker_image.sh` enforces it by comparing the `safe` and `stock` lines of the same request and of the AH00163 startup line, so a base-image change to the stock format fails the build.
 
-See [Error log](../guides/tent/reference.md#error-log) in the reference guide for the consumer-facing documentation.
+See [Error log](../guides/tent/reference/error-log.md#error-log) in the reference guide for the consumer-facing documentation.
 
 #### PHP error output
 
@@ -306,7 +306,7 @@ Consumers override PHP settings with a `/usr/local/etc/php/conf.d/zz-<name>.ini`
 
 **Beyond the image:** these settings cover only PHP diagnostics in the published image. Other stray output (a stray `echo`, a byte order mark), and source-tarball deployments, which use their own PHP configuration, are covered by [`OutputGuard`](#outputguard-sourcesourcelibserviceoutputguardphp).
 
-See [PHP error output](../guides/tent/reference.md#php-error-output) in the reference guide for the consumer-facing documentation.
+See [PHP error output](../guides/tent/reference/php-error-output.md#php-error-output) in the reference guide for the consumer-facing documentation.
 
 #### Server identity
 
@@ -321,7 +321,7 @@ Headers sent by upstream backends are not filtered, `X-Powered-By` included; onl
 
 `scripts/build_docker_image.sh` checks them when it verifies the `tent` image only: `expose_php` is off, and real requests show the expected headers and error page, both by default and with a `tent.d` override. The [end-to-end harness](dev-app.md#end-to-end-harness-production-image) does not check them and keeps ignoring `Server` and `X-Powered-By`.
 
-See [Server identity](../guides/tent/reference.md#server-identity) in the reference guide for the consumer-facing documentation.
+See [Server identity](../guides/tent/reference/server-identity.md#server-identity) in the reference guide for the consumer-facing documentation.
 
 ---
 
