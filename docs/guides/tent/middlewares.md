@@ -211,7 +211,7 @@ The refresh is a direct request to `host`, replaying the request which hit the s
 **What is stored**
 
 - Any `2xx` response of a refresh which did not [fail](#failed-refreshes) is stored: `FileCacheMiddleware`'s `matchers` (`cacheCodes` on `default_proxy`), `require_cache_header` and a `skip_cache_header` in the response are ignored.
-- Neither the handler nor any `processResponse()` is applied before storing, so the processing of a custom handler (see [`class` override](https://github.com/darthjee/tent/blob/main/docs/request-handlers.md#using-class-instead-of-type)) is lost on a refreshed entry. Response middlewares still run on every response served.
+- Neither the handler nor any `processResponse()` is applied before storing, so the processing of a custom handler (see [`class` override](https://github.com/darthjee/tent/blob/main/docs/request-handlers/custom-handlers.md#using-class-instead-of-type)) is lost on a refreshed entry. Response middlewares still run on every response served.
 - A response with neither `Content-Length` nor chunked encoding ends when the upstream closes the connection. If it is closed cleanly before the body is complete, no transport error is reported, and a truncated `2xx` body replaces the entry.
 
 **Timing**
