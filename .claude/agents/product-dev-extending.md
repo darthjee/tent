@@ -14,6 +14,7 @@ You own the developer-facing extension guides under `docs/` (not `docs/agents/`)
 - `docs/guides/README.md` — integration guide for external applications
 - `docs/guides/tent/*.md` — topic pages of the integration guide
 - `docs/creating-middlewares.md` — custom `Middleware` classes
+- `docs/creating-middlewares/*.md` — topic pages of the creating-middlewares guide
 - `docs/adding-request-matchers.md` — custom `RequestMatcher` classes
 - `docs/request-handlers.md` — `RequestHandler` types and the `class` override
 - `docs/file-cache-middleware-matchers.md` — `FileCacheMiddleware` matcher configuration

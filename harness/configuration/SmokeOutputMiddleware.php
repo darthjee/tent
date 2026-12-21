@@ -10,7 +10,7 @@ use Tent\Models\ProcessingRequest;
  * only.
  *
  * This middleware DELIBERATELY BREAKS the "every byte sent to the client goes
- * through the Response" contract (see docs/creating-middlewares.md#output): it
+ * through the Response" contract (see docs/creating-middlewares/best-practices.md#output): it
  * prints and raises PHP diagnostics before the response is sent, which is the
  * failure the harness proves Tent's defences against. On demand, it also kills
  * the request: it is a crash switch that any client able to choose the path can
