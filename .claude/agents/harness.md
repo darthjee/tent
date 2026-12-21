@@ -26,7 +26,7 @@ These files are part of the harness contract, but you do not own them:
 | `docker-compose.yml` (services under `profiles: [harness]`) | `infra` | `harness_httpbin` (linked as `httpbin`), `tent_harness`, `tent_harness_log`, `tent_harness_off`, `tent_harness_dev_off`, `tent_harness_dev_guard`, `harness_client` |
 | `Makefile` | `infra` | `harness` and `ci-harness`, which pass `TENT_HARNESS_VERSION` and `TENT_HARNESS_ARCH` to `run.sh` |
 | `.circleci/config.yml` ("End-to-end harness" step of `verify`) | `architect` | runs `make ci-harness` after `make ci-verify-tent`, on amd64 |
-| `docs/agents/` | `architect` | [End-to-end harness](../../docs/agents/dev-app.md#end-to-end-harness-production-image) |
+| `docs/agents/` | `architect` | [End-to-end harness](../../docs/agents/dev-app/end-to-end-harness.md) |
 
 When a change needs any of them, report what is needed instead of editing them.
 

@@ -33,7 +33,7 @@
 #
 # The only host dependency is docker (with Compose v2). Every request is sent by
 # the harness_client service, over the network of a Compose project owned by
-# this run, which is removed on exit. See docs/agents/dev-app.md.
+# this run, which is removed on exit. See docs/agents/dev-app/end-to-end-harness.md.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

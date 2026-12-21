@@ -64,7 +64,7 @@ See [Error log](../../guides/tent/reference/error-log.md#error-log) in the refer
 
 Consumers override PHP settings with a `/usr/local/etc/php/conf.d/zz-<name>.ini` file (mounting over `tent.ini` replaces the whole production configuration) and the log level with a `*.conf` file in `/etc/apache2/tent.d/`.
 
-**Development and production differ on purpose.** `dev_tent-base`, `dev_tent` and `tent-test` do not use these settings and keep `display_errors` on, for local debugging and PHPUnit output (for requests served through `index.php`, `OutputGuard` turns it off at runtime unless `TENT_OUTPUT_GUARD=off`). `scripts/build_docker_image.sh` checks both sides when it verifies `tent`, `tent-test` and `dev_tent-base`; for `tent` it also checks the log-level file and runs a request which raises a warning and a deprecation. The [end-to-end harness](../dev-app.md#end-to-end-harness-production-image) relies on this divergence: its `dev_tent-base` services run with `display_errors` on deliberately, as the negative control and to show `OutputGuard` working on its own.
+**Development and production differ on purpose.** `dev_tent-base`, `dev_tent` and `tent-test` do not use these settings and keep `display_errors` on, for local debugging and PHPUnit output (for requests served through `index.php`, `OutputGuard` turns it off at runtime unless `TENT_OUTPUT_GUARD=off`). `scripts/build_docker_image.sh` checks both sides when it verifies `tent`, `tent-test` and `dev_tent-base`; for `tent` it also checks the log-level file and runs a request which raises a warning and a deprecation. The [end-to-end harness](../dev-app/end-to-end-harness.md) relies on this divergence: its `dev_tent-base` services run with `display_errors` on deliberately, as the negative control and to show `OutputGuard` working on its own.
 
 **Beyond the image:** these settings cover only PHP diagnostics in the published image. Other stray output (a stray `echo`, a byte order mark), and source-tarball deployments, which use their own PHP configuration, are covered by [`OutputGuard`](request-lifecycle.md#outputguard-sourcesourcelibserviceoutputguardphp).
 
@@ -81,7 +81,7 @@ Apache includes `conf-enabled/*.conf` in alphabetical order, so the file names c
 
 Headers sent by upstream backends are not filtered, `X-Powered-By` included; only `Server` is replaced by Apache with its own value. The `dev_tent`, `dev_tent-base` and `tent-test` images do not have these settings.
 
-`scripts/build_docker_image.sh` checks them when it verifies the `tent` image only: `expose_php` is off, and real requests show the expected headers and error page, both by default and with a `tent.d` override. The [end-to-end harness](../dev-app.md#end-to-end-harness-production-image) does not check them and keeps ignoring `Server` and `X-Powered-By`.
+`scripts/build_docker_image.sh` checks them when it verifies the `tent` image only: `expose_php` is off, and real requests show the expected headers and error page, both by default and with a `tent.d` override. The [end-to-end harness](../dev-app/end-to-end-harness.md) does not check them and keeps ignoring `Server` and `X-Powered-By`.
 
 See [Server identity](../../guides/tent/reference/server-identity.md#server-identity) in the reference guide for the consumer-facing documentation.
 

@@ -57,7 +57,7 @@
 
 ## `harness/`
 
-Owned by the `harness` agent. It is test code only and stays outside every image build context (`source/`, `dockerfiles/tent/`). See [End-to-end harness](dev-app.md#end-to-end-harness-production-image).
+Owned by the `harness` agent. It is test code only and stays outside every image build context (`source/`, `dockerfiles/tent/`). See [End-to-end harness](dev-app/end-to-end-harness.md).
 
 | Subdirectory / File | Description |
 |--------------------|-------------|
