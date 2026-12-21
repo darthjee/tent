@@ -168,7 +168,7 @@ docker compose run --rm frontend_dev npm test
 
 ### End-to-end harness (production image)
 
-`harness/` runs the production `darthjee/tent` image as a black box and proxies real requests through it, while a test middleware emits a PHP warning and a stray `echo`. It proves that both stray-output defences work at runtime, each one on its own: L1, the image's `display_errors = Off`, and L2, [`OutputGuard`](architecture.md#outputguard-sourcesourcelibserviceoutputguardphp). The full rationale is in [issue #334](https://github.com/darthjee/tent/issues/334).
+`harness/` runs the production `darthjee/tent` image as a black box and proxies real requests through it, while a test middleware emits a PHP warning and a stray `echo`. It proves that both stray-output defences work at runtime, each one on its own: L1, the image's `display_errors = Off`, and L2, [`OutputGuard`](architecture/request-lifecycle.md#outputguard-sourcesourcelibserviceoutputguardphp). The full rationale is in [issue #334](https://github.com/darthjee/tent/issues/334).
 
 On request, the same middleware also fails the request, to prove that the guard answers a clean `500` for it (see [Failure paths](#failure-paths) and [issue #346](https://github.com/darthjee/tent/issues/346)), or sends the head of a response before failing, to prove that the guard then leaves the response as it was sent (see [Partial responses](#partial-responses) and [issue #350](https://github.com/darthjee/tent/issues/350)).
 
@@ -178,7 +178,7 @@ The table shows how each service answers a normal request. `TENT_HARNESS_EMIT` i
 |---------|------------|--------------------------|---------------------|-------------------|
 | `tent_harness` | production | unset (`discard`) | failure and partial triggers | Body, status and headers identical to upstream; no `OutputGuard` or `ResponseSender` log line. |
 | `tent_harness_log` | production | `log` | failure and partial triggers | Identical to upstream; one `warn` byte-count line and one escaped `debug` excerpt line per request; no `ResponseSender` log line. |
-| `tent_harness_off` | production | `off` | `exception` | The `echo` followed by the upstream body, status 200, upstream `Content-Type` and `Set-Cookie` lost; no PHP warning in the body; one [`ResponseSender`](architecture.md#responsesender-sourcesourcelibserviceresponsesenderphp) `headers already sent` line per request, naming `SmokeOutputMiddleware.php`. Runs at `LOG_LEVEL=warn`, so that the line is written. |
+| `tent_harness_off` | production | `off` | `exception` | The `echo` followed by the upstream body, status 200, upstream `Content-Type` and `Set-Cookie` lost; no PHP warning in the body; one [`ResponseSender`](architecture/request-lifecycle.md#responsesender-sourcesourcelibserviceresponsesenderphp) `headers already sent` line per request, naming `SmokeOutputMiddleware.php`. Runs at `LOG_LEVEL=warn`, so that the line is written. |
 | `tent_harness_dev_off` | `dev_tent-base` (`display_errors` on) | `off` | failure triggers | Warning and `echo` in the body, `/status/404` answered as 200 (negative control). |
 | `tent_harness_dev_guard` | `dev_tent-base` | unset (`discard`) | failure and partial triggers | Identical to upstream. |
 
@@ -224,7 +224,7 @@ Around these paths, the harness also checks the following:
 
 #### Partial responses
 
-When a request fails after its status and headers were already sent, [`OutputGuard`](architecture.md#outputguard-sourcesourcelibserviceoutputguardphp) cannot answer a `500`: it leaves the response alone and only logs the failure. Two more trigger families reach that branch. Both are requested as `GET /__harness/fail/<family>-<kind>`, gated by `TENT_HARNESS_FAIL` like the failure triggers. They send the same head, then fail like the failure trigger `<kind>`.
+When a request fails after its status and headers were already sent, [`OutputGuard`](architecture/request-lifecycle.md#outputguard-sourcesourcelibserviceoutputguardphp) cannot answer a `500`: it leaves the response alone and only logs the failure. Two more trigger families reach that branch. Both are requested as `GET /__harness/fail/<family>-<kind>`, gated by `TENT_HARNESS_FAIL` like the failure triggers. They send the same head, then fail like the failure trigger `<kind>`.
 
 | Family | How the head is sent | `<kind>` | Body sent |
 |--------|----------------------|----------|-----------|

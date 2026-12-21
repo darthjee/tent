@@ -25,7 +25,7 @@ HTTP Request
 
 ### 2. Bootstrap (`index.php`)
 
-- Requires `ServerErrorResponder` and `OutputGuard` and starts the guard, so that nothing printed before the response is sent reaches the client, and registers its shutdown handler for failed requests (see `TENT_OUTPUT_GUARD` in [architecture.md](architecture.md#key-components))
+- Requires `ServerErrorResponder` and `OutputGuard` and starts the guard, so that nothing printed before the response is sent reaches the client, and registers its shutdown handler for failed requests (see `TENT_OUTPUT_GUARD` in [`OutputGuard`](architecture/request-lifecycle.md#outputguard-sourcesourcelibserviceoutputguardphp))
 - Includes `loader.php` (registers all classes via `require_once`)
 - Loads user-defined rules from `docker_volumes/configuration/`
 - Calls `RequestProcessor::handleRequest()`
