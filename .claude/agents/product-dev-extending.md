@@ -12,7 +12,7 @@ You own the developer-facing extension guides under `docs/` (not `docs/agents/`)
 
 - `docs/README.md` — documentation index
 - `docs/guides/README.md` — integration guide for external applications
-- `docs/guides/tent/*.md` — topic pages of the integration guide
+- `docs/guides/tent/*.md` and `docs/guides/tent/*/*.md` — topic pages of the integration guide and the section files of the ones split into a hub (`reference/`, `middlewares/`, `cache-configuration/`)
 - `docs/creating-middlewares.md` — custom `Middleware` classes
 - `docs/creating-middlewares/*.md` — topic pages of the creating-middlewares guide
 - `docs/adding-request-matchers.md` — custom `RequestMatcher` classes
