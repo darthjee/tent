@@ -128,7 +128,7 @@ Cache entries are stored under `<location>/<request path>/<METHOD>`, so a reques
 
 Such a request is proxied upstream as usual, just without caching: nothing is read from the cache, nothing is written to it and no directory is created. A `warn` line is logged (`cache bypassed — path: <path>, method: <method>, reason: unsafe path`). The check applies to the path the cache receives, so it also covers paths rewritten by a middleware. In the shipped Apache image, dot segments in the raw request line can reach tent, which is why tent checks them itself.
 
-The same rule applies to the cleanup targets of [`CacheCleanupMiddleware`](./middlewares.md#cachecleanupmiddleware): an unsafe path is refused with a `warn` line (`cache cleanup refused — path: <path>, reason: unsafe path`) and nothing is deleted for it.
+The same rule applies to the cleanup targets of [`CacheCleanupMiddleware`](./middlewares/cache-cleanup.md#cachecleanupmiddleware): an unsafe path is refused with a `warn` line (`cache cleanup refused — path: <path>, reason: unsafe path`) and nothing is deleted for it.
 
 Only whole segments are matched, so the following are not unsafe:
 
@@ -142,7 +142,7 @@ Only whole segments are matched, so the following are not unsafe:
 > - a symbolic link standing in place of a cache file is replaced by a regular file when tent writes that file, leaving the link's target untouched;
 > - `location` itself may be a symbolic link (e.g. to a Docker volume), and links resolving inside it keep working;
 > - tent creates cache directories with mode `0755` and cache files with mode `0644`, so a permissive umask cannot make them group- or world-writable. Files are `0644` whatever the umask, while a stricter umask can further restrict directories;
-> - cache **reads** are not checked for symbolic links, to keep cache hits free of extra filesystem calls. A hit can therefore be served from outside `location`, and what follows a hit (e.g. [`CacheStalenessMiddleware`](./middlewares.md#cachestalenessmiddleware) removing a stale entry) is not confined to it either.
+> - cache **reads** are not checked for symbolic links, to keep cache hits free of extra filesystem calls. A hit can therefore be served from outside `location`, and what follows a hit (e.g. [`CacheStalenessMiddleware`](./middlewares/cache-staleness.md#cachestalenessmiddleware) removing a stale entry) is not confined to it either.
 
 ## Path length
 
@@ -224,11 +224,11 @@ Configuration::buildRule([
 
 `skip_cache_header`/`require_cache_header` decide **whether** a response is cached at all; `mode`/`excluded_headers`/`additional_excluded_headers`/`allowed_headers` decide which headers are stripped from what gets stored once a response is being cached — the two are independent and can be combined freely. See [Request Handlers](https://github.com/darthjee/tent/blob/main/docs/request-handlers/default-proxy.md#defaultproxyrequesthandler-default_proxy) for the full option table, including how `excluded_headers` fully overrides the default list and why an empty `allowed_headers` throws.
 
-If you also use [`CacheStalenessMiddleware`](./middlewares.md#cachestalenessmiddleware) for the same `location`, its background-refresh writes reuse `FileCacheMiddleware`'s header filter automatically; its own header-filter options are deprecated (ignored, with a warning logged). `evictOn` (or `evict_on`) is not shared: use matching lists on both middlewares so that entries evicted on read/write by `FileCacheMiddleware` and entries evicted when a background refresh receives a matching status code follow the same rule. It is disabled by default. A [failed refresh](./middlewares.md#failed-refreshes) (a transport error, including an interrupted or partial transfer, or an exception from the upstream request) keeps the stale entry, whatever its status code. If the PHP process running a refresh dies, [`sentinel_ttl_seconds`](./middlewares.md#cachestalenessmiddleware) (`60` by default) sets how long it takes before another refresh of that entry can be started.
+If you also use [`CacheStalenessMiddleware`](./middlewares/cache-staleness.md#cachestalenessmiddleware) for the same `location`, its background-refresh writes reuse `FileCacheMiddleware`'s header filter automatically; its own header-filter options are deprecated (ignored, with a warning logged). `evictOn` (or `evict_on`) is not shared: use matching lists on both middlewares so that entries evicted on read/write by `FileCacheMiddleware` and entries evicted when a background refresh receives a matching status code follow the same rule. It is disabled by default. A [failed refresh](./middlewares/cache-staleness.md#failed-refreshes) (a transport error, including an interrupted or partial transfer, or an exception from the upstream request) keeps the stale entry, whatever its status code. If the PHP process running a refresh dies, [`sentinel_ttl_seconds`](./middlewares/cache-staleness.md#cachestalenessmiddleware) (`60` by default) sets how long it takes before another refresh of that entry can be started.
 
 ## Manual `FileCacheMiddleware` setup
 
-When using `proxy` instead of `default_proxy`, configure `FileCacheMiddleware` explicitly. A cache hit skips every request middleware listed after it, and a [`CacheStalenessMiddleware`](./middlewares.md#cachestalenessmiddleware) refresh does not include their changes either, so list the ones the upstream needs, such as the `Host` header ones, **before** it:
+When using `proxy` instead of `default_proxy`, configure `FileCacheMiddleware` explicitly. A cache hit skips every request middleware listed after it, and a [`CacheStalenessMiddleware`](./middlewares/cache-staleness.md#cachestalenessmiddleware) refresh does not include their changes either, so list the ones the upstream needs, such as the `Host` header ones, **before** it:
 
 ```php
 Configuration::buildRule([
@@ -274,7 +274,7 @@ Configuration::buildRule([
 
 By default, the cache key for a request is a SHA-256 hash of its query string only (`Tent\Cache\QueryRequestHasher`). Pass a `request_hasher` option (a `class` key, following the same pattern as matchers) to derive the cache key from other request data instead — for example, to key cached responses per authenticated caller via a request header:
 
-> **Tip**: To keep noisy or irrelevant query parameters (e.g. tracking params) out of the cache key entirely, configure `filter_query_params` on `default_proxy` — see [`FilterQueryParamsMiddleware`](middlewares.md#filterqueryparamsmiddleware). It runs before `FileCacheMiddleware`, so the hash reflects the already-filtered query string.
+> **Tip**: To keep noisy or irrelevant query parameters (e.g. tracking params) out of the cache key entirely, configure `filter_query_params` on `default_proxy` — see [`FilterQueryParamsMiddleware`](middlewares/filter-query-params.md#filterqueryparamsmiddleware). It runs before `FileCacheMiddleware`, so the hash reflects the already-filtered query string.
 
 ```php
 Configuration::buildRule([

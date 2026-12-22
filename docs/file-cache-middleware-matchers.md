@@ -241,7 +241,7 @@ Configuration::buildRule([
 ]);
 ```
 
-`SetHeadersMiddleware` comes first because a cache hit skips the request middlewares listed after `FileCacheMiddleware`, and a [`CacheStalenessMiddleware`](guides/tent/middlewares.md#cachestalenessmiddleware) refresh would then miss the header.
+`SetHeadersMiddleware` comes first because a cache hit skips the request middlewares listed after `FileCacheMiddleware`, and a [`CacheStalenessMiddleware`](guides/tent/middlewares/cache-staleness.md#cachestalenessmiddleware) refresh would then miss the header.
 
 ---
 
