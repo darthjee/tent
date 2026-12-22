@@ -51,7 +51,21 @@ Actual inbound links as of this writing:
 
 Stays valid as-is (links the hub, no anchor): `docs/guides/tent/README.md`.
 
-An outbound link inside the moved content itself (`docs/guides/tent/middlewares.md:214`, to `https://github.com/darthjee/tent/blob/main/docs/request-handlers/custom-handlers.md#using-class-instead-of-type`) is absolute and unaffected by the move, but double-check it still resolves from wherever it lands (`file-cache.md`).
+An outbound link inside the moved content itself (`docs/guides/tent/middlewares.md:214`, to `https://github.com/darthjee/tent/blob/main/docs/request-handlers/custom-handlers.md#using-class-instead-of-type`) is absolute and unaffected by the move. It sits in the `Limitations of the refresh` subsection, so it lands in `cache-staleness.md`, not `file-cache.md`.
+
+### Outbound and cross-section links inside the file
+
+Splitting also breaks links that are internal today but cross a new file boundary, plus a few relative outbound links that need a `../` prefix once they move one level deeper (from `docs/guides/tent/` to `docs/guides/tent/middlewares/`):
+
+- `FileCacheMiddleware`'s note (line 73) links `#cachestalenessmiddleware` — becomes cross-file: `cache-staleness.md#cachestalenessmiddleware`.
+- `CacheCleanupMiddleware`'s invalidation note (line 229) links `#the-tent-trash-folder` (the `.tent-trash` folder subsection, which stays under `FileCacheMiddleware`) — becomes cross-file: `file-cache.md#the-tent-trash-folder`.
+- `CacheStalenessMiddleware` links `./cache-configuration.md#bypass-cache-from-a-middleware` (line 162) and `./cache-configuration.md#filter-headers-stored-in-cache` (line 193) — both move into `cache-staleness.md` and need `../cache-configuration.md#...`.
+- `CacheCleanupMiddleware` links `./cache-configuration.md#path-safety` (line 236) — moves into `cache-cleanup.md` and needs `../cache-configuration.md#path-safety`.
+- `FilterQueryParamsMiddleware` links `./request-handlers.md#default_proxy--recommended-proxy-handler` (line 285) — moves into `filter-query-params.md` and needs `../request-handlers.md#default_proxy--recommended-proxy-handler`.
+
+All other `#<anchor>` links inside a section stay internal (same file) once that section's own subsections move together, so they need no change — e.g. every `#options`, `#when-a-refresh-happens`, `#failed-refreshes` and `#limitations-of-the-refresh` link that already lives inside `CacheStalenessMiddleware`.
+
+Each new section file should get its own `[← Back to Middlewares](../middlewares.md)` footer, following the pattern in `docs/creating-middlewares/*.md`. The existing `[← Back to How to Use darthjee/tent](README.md)` footer at the end of the file is document-level nav, not part of `RedirectMiddleware`'s content — it stays on the hub (its path is unchanged, so the link itself needs no edit).
 
 ### Ordering
 
