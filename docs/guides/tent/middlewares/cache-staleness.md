@@ -77,7 +77,7 @@ Use the same `evictOn` list on both `FileCacheMiddleware` and `CacheStalenessMid
 
 ## When a refresh happens
 
-- The check runs in the response phase (`processResponse()`) and only acts on responses `FileCacheMiddleware` served from cache. A cache miss, an entry evicted on read, a request flagged with [`skipCache()`](../cache-configuration.md#bypass-cache-from-a-middleware) or a response set by any other middleware (custom ones included) never triggers a refresh.
+- The check runs in the response phase (`processResponse()`) and only acts on responses `FileCacheMiddleware` served from cache. A cache miss, an entry evicted on read, a request flagged with [`skipCache()`](../cache-configuration/bypassing.md#bypass-cache-from-a-middleware) or a response set by any other middleware (custom ones included) never triggers a refresh.
 - The response being sent is never modified.
 - Every middleware of the handler runs in the response phase, so it also works when listed before `FileCacheMiddleware` or in `prependMiddlewares`. Listing it after, with the same `location`, is recommended for readability.
 - While a refresh is in flight, a sentinel file (`<meta-file>.refreshing`) keeps other stale hits on the same entry from starting another one (best effort). It holds the time it was written. When a refresh finishes, the sentinel is removed only if it still holds the time written by that refresh: one taken over by a later refresh is left to its new owner, and one which cannot be read, or which the refresh failed to write, is left in place too.
@@ -108,7 +108,7 @@ A refresh fails when cURL reports a transport error (e.g. a connection failure, 
 
 ## Header filtering
 
-The refresh stores headers through the filter of the `FileCacheMiddleware` which served the entry, so [header filtering](../cache-configuration.md#filter-headers-stored-in-cache) is configured there (or on the `default_proxy` handler) only.
+The refresh stores headers through the filter of the `FileCacheMiddleware` which served the entry, so [header filtering](../cache-configuration/stored-responses.md#filter-headers-stored-in-cache) is configured there (or on the `default_proxy` handler) only.
 
 The `mode`, `excluded_headers`, `additional_excluded_headers` and `allowed_headers` options of `CacheStalenessMiddleware` are **deprecated** and will be removed in the next major version. They are accepted but ignored, and no longer validated. When any of them is present, even with a `null` value, a `warn` line is logged each time the middleware is built, that is, on every request handled by the rule (`<keys>` lists the ones found, separated by commas):
 

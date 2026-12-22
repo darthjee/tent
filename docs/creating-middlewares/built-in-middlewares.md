@@ -65,7 +65,7 @@ Caches responses to disk and serves them on subsequent requests. Caching behavio
 - `location` and `matchers` control *where* and *whether* a response is cached.
 - `request_hasher` (optional) controls *how the cache key is derived* — a `RequestHasher` configuration (`class` key), following the same strategy pattern as matchers. Defaults to `Tent\Cache\QueryRequestHasher` (hash of the query string) when omitted. See [Creating Request Hashers](../guides/tent/creating-request-hashers.md) for writing a custom one.
 
-- A request can be excluded from caching entirely, either by the `skip_cache_header` handler option (driven by a client header) or by a middleware calling `$request->skipCache()` (proxy-internal, never a header). See [Bypass cache from a middleware](../guides/tent/cache-configuration.md#bypass-cache-from-a-middleware).
+- A request can be excluded from caching entirely, either by the `skip_cache_header` handler option (driven by a client header) or by a middleware calling `$request->skipCache()` (proxy-internal, never a header). See [Bypass cache from a middleware](../guides/tent/cache-configuration/bypassing.md#bypass-cache-from-a-middleware).
 
 See [FileCacheMiddleware Matchers](../file-cache-middleware-matchers.md) for detailed matcher configuration.
 

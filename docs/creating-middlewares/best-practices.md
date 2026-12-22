@@ -24,7 +24,7 @@ The exception is a rule using [`CacheStalenessMiddleware`](built-in-middlewares.
 
 This ordering advice applies within a single `middlewares` list. If a middleware needs to run ahead of a handler's own built-in defaults — for example, before `default_proxy`'s `Host` header rewriting — `middlewares` can't help, since those entries are always appended *after* the handler's defaults. Use the sibling `prependMiddlewares` rule key instead; its entries run *before* the handler's default middlewares while `middlewares` keeps running after them, unchanged. See [Defining Rules](../guides/tent/defining-rules.md) and [Request Handlers — Middleware Order](../request-handlers.md#middleware-order).
 
-Cache guards, such as a middleware that calls `skipCache()`, belong in `prependMiddlewares`: only there do they run before the built-in `FileCacheMiddleware` and fully bypass the cache (read and write). See [Bypass cache from a middleware](../guides/tent/cache-configuration.md#bypass-cache-from-a-middleware).
+Cache guards, such as a middleware that calls `skipCache()`, belong in `prependMiddlewares`: only there do they run before the built-in `FileCacheMiddleware` and fully bypass the cache (read and write). See [Bypass cache from a middleware](../guides/tent/cache-configuration/bypassing.md#bypass-cache-from-a-middleware).
 
 ## Output
 
