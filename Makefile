@@ -48,10 +48,10 @@ dev:
 	docker compose run $(PROJECT)_tests /bin/bash
 
 dev-api:
-	docker compose run api_dev /bin/bash
+	docker compose -f docker-compose.yml -f docker-compose.ports.yml run api_dev /bin/bash
 
 dev-up:
-	docker compose up $(PROJECT)_app
+	docker compose -f docker-compose.yml -f docker-compose.ports.yml up $(PROJECT)_app
 
 ci-push-digest-tent:
 	./scripts/build_docker_image.sh push-digest tent $(ARCH) $(VERSION)
