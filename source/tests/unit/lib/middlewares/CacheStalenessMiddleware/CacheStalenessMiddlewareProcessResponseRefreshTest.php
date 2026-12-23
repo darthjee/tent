@@ -15,16 +15,14 @@ use Tent\Log\LoggerInstance;
 use Tent\Log\NullLoggerInstance;
 use Tent\Models\FolderLocation;
 use Tent\Models\ProcessingRequest;
-use Tent\Models\Request;
 use Tent\Models\Response;
 use Tent\Content\FileCache;
 use Tent\Http\HttpClientInterface;
 use Tent\Middlewares\FileCacheMiddleware;
 use Tent\Tests\Support\Utils\FileSystemUtils;
 use Tent\Tests\Support\Cache\DummyRequestHasher;
-use Tent\Tests\Support\Http\StubHttpClient;
 
-class CacheStalenessMiddlewareProcessResponseTest extends TestCase
+class CacheStalenessMiddlewareProcessResponseRefreshTest extends TestCase
 {
     private $cacheDir;
     private $location;
@@ -41,62 +39,6 @@ class CacheStalenessMiddlewareProcessResponseTest extends TestCase
     {
         FileSystemUtils::removeDirRecursive($this->cacheDir);
         Logger::setInstance(new LoggerInstance());
-    }
-
-    public function testNoRefreshWithoutCacheHitMarker()
-    {
-        $request = $this->buildRequest('/users', 'GET');
-        $this->storeCache($request, 'stale body', time() - 1000);
-        $response = $this->buildResponse($request, 'other body');
-        $request->setResponse($response);
-
-        $result = $this->buildNeverRefreshingMiddleware()->processResponse($response);
-
-        $this->assertSame($response, $result);
-    }
-
-    public function testNoRefreshWhenRequestIsNotAProcessingRequest()
-    {
-        $this->storeCache($this->buildRequest('/users', 'GET'), 'stale body', time() - 1000);
-        $response = new Response([
-            'body' => 'stale body',
-            'request' => new Request(['requestPath' => '/users', 'requestMethod' => 'GET']),
-        ]);
-
-        $result = $this->buildNeverRefreshingMiddleware()->processResponse($response);
-
-        $this->assertSame($response, $result);
-    }
-
-    public function testNoRefreshWhenResponseHasNoRequest()
-    {
-        $response = new Response(['body' => 'some body']);
-
-        $result = $this->buildNeverRefreshingMiddleware()->processResponse($response);
-
-        $this->assertSame($response, $result);
-    }
-
-    public function testProcessRequestIsAPassThrough()
-    {
-        $request = $this->buildStaleRequest();
-        $response = $request->response();
-
-        $result = $this->buildNeverRefreshingMiddleware()->processRequest($request);
-
-        $this->assertSame($request, $result);
-        $this->assertSame($response, $result->response());
-    }
-
-    public function testFreshCacheDoesNotTriggerRefresh()
-    {
-        $request = $this->buildRequest('/users', 'GET');
-        $this->storeCache($request, 'cached body', time());
-        $this->serveFromCache($request, 'cached body');
-
-        $result = $this->buildNeverRefreshingMiddleware()->processResponse($request->response());
-
-        $this->assertSame('cached body', $result->body());
     }
 
     public function testStaleCacheServesUnmodifiedResponse()
@@ -214,15 +156,6 @@ class CacheStalenessMiddlewareProcessResponseTest extends TestCase
         $this->assertFalse((new FileCache($request, $this->location))->exists());
     }
 
-    public function testNoRefreshTriggeredWhenCacheHasNoTimestamp()
-    {
-        $request = $this->buildRequest('/users', 'GET');
-        $this->storeCacheWithoutTimestamp($request, 'cached body');
-        $this->serveFromCache($request, 'cached body');
-
-        $this->buildNeverRefreshingMiddleware()->processResponse($request->response());
-    }
-
     public function testDebounceSkipsSecondRefreshWhileFirstInFlight()
     {
         $request = $this->buildStaleRequest();
@@ -307,139 +240,6 @@ class CacheStalenessMiddlewareProcessResponseTest extends TestCase
         );
     }
 
-    public function testEvictsEntryWhenRefreshMatchesEvictOn()
-    {
-        $request = $this->buildStaleRequest();
-        $middleware = $this->buildEvictingMiddleware($this->clientReturning(404), ['4xx']);
-        $middleware->processResponse($request->response());
-
-        $this->assertFalse((new FileCache($request, $this->location))->exists());
-    }
-
-    public function testEvictsEntryOnWildcardFamily()
-    {
-        $request = $this->buildStaleRequest();
-        $middleware = $this->buildEvictingMiddleware($this->clientReturning(410), ['4xx']);
-        $middleware->processResponse($request->response());
-
-        $this->assertFalse((new FileCache($request, $this->location))->exists());
-    }
-
-    public function testKeepsEntryWhenCodeDoesNotMatchEvictOn()
-    {
-        $request = $this->buildStaleRequest();
-        $middleware = $this->buildEvictingMiddleware($this->clientReturning(500), ['4xx']);
-        $middleware->processResponse($request->response());
-
-        $this->assertEquals('stale body', (new FileCache($request, $this->location))->content());
-    }
-
-    public function testKeepsEntryByDefaultOn4xx()
-    {
-        $request = $this->buildStaleRequest();
-        $middleware = $this->buildMiddleware($this->clientReturning(404), 300);
-        $middleware->processResponse($request->response());
-
-        $this->assertEquals('stale body', (new FileCache($request, $this->location))->content());
-    }
-
-    public function testDoesNotEvictWhenRefreshThrows()
-    {
-        $request = $this->buildStaleRequest();
-        $response = $request->response();
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->method('request')->willThrowException(new \RuntimeException('down'));
-
-        $middleware = $this->buildEvictingMiddleware($httpClient, ['4xx', '5xx']);
-        $result = $middleware->processResponse($response);
-
-        $this->assertSame($response, $result);
-        $this->assertEquals('stale body', (new FileCache($request, $this->location))->content());
-    }
-
-    public function testTransportFailureKeepsTheEntryAndRemovesTheSentinel()
-    {
-        $request = $this->buildStaleRequest();
-        $cache = new FileCache($request, $this->location);
-        $timestamp = $cache->timestamp();
-
-        $httpClient = new StubHttpClient([
-            'body' => '',
-            'httpCode' => 503,
-            'headers' => [],
-            'errno' => CURLE_PARTIAL_FILE,
-            'error' => 'transfer closed',
-        ]);
-        $this->buildEvictingMiddleware($httpClient, ['5xx'])->processResponse($request->response());
-
-        $this->assertSame('stale body', $cache->content());
-        $this->assertSame($timestamp, $cache->timestamp());
-        $this->assertFileDoesNotExist($cache->metaFilePath() . '.refreshing');
-    }
-
-    public function testSentinelIsRemovedAfterEviction()
-    {
-        $request = $this->buildStaleRequest();
-        $middleware = $this->buildEvictingMiddleware($this->clientReturning(404), ['4xx']);
-        $middleware->processResponse($request->response());
-
-        $cache = new FileCache($request, $this->location);
-        $this->assertFileDoesNotExist($cache->metaFilePath() . '.refreshing');
-    }
-
-    public function testEvictionLogsWarningWithCode()
-    {
-        $request = $this->buildStaleRequest();
-        $logger = $this->createMock(LoggerInstance::class);
-        $messages = [];
-        $logger->method('log')->willReturnCallback(function ($message, $level) use (&$messages) {
-            $messages[] = $message;
-        });
-        Logger::setInstance($logger);
-
-        $middleware = $this->buildEvictingMiddleware($this->clientReturning(404), ['4xx']);
-        $middleware->processResponse($request->response());
-
-        $evictions = array_filter($messages, fn($m) => str_contains($m, '[404]') && str_contains($m, 'evict'));
-        $this->assertNotEmpty($evictions);
-    }
-
-    public function testNoRefreshScheduledWhenCacheSkippedFlagIsSet()
-    {
-        $request = $this->buildStaleRequest();
-        $request->skipCache();
-
-        $scheduled = 0;
-        $middleware = new CacheStalenessMiddleware(
-            $this->location,
-            300,
-            'http://api:80',
-            $this->createMock(HttpClientInterface::class),
-            function (callable $task) use (&$scheduled) {
-                $scheduled++;
-                $task();
-            }
-        );
-        $middleware->processResponse($request->response());
-
-        $this->assertSame(0, $scheduled);
-        $this->assertEmpty(glob($this->cacheDir . '/*.refreshing'));
-        $this->assertEmpty(glob($this->cacheDir . '/**/*.refreshing'));
-    }
-
-    public function testNoRefreshNorEvictionWhenCacheSkippedFlagIsSetWithEvictOn()
-    {
-        $request = $this->buildStaleRequest();
-        $request->skipCache();
-
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->expects($this->never())->method('request');
-
-        $this->buildEvictingMiddleware($httpClient, ['4xx'])->processResponse($request->response());
-
-        $this->assertTrue((new FileCache($request, $this->location))->exists());
-    }
-
     private function buildStaleRequest(): ProcessingRequest
     {
         $request = $this->buildRequest('/users', 'GET');
@@ -462,20 +262,6 @@ class CacheStalenessMiddlewareProcessResponseTest extends TestCase
         $httpClient->expects($this->never())->method('request');
 
         return $this->buildMiddleware($httpClient, 300);
-    }
-
-    private function buildEvictingMiddleware(HttpClientInterface $httpClient, array $evictOn): CacheStalenessMiddleware
-    {
-        return new CacheStalenessMiddleware(
-            $this->location,
-            300,
-            'http://api:80',
-            $httpClient,
-            function (callable $task) {
-                $task();
-            },
-            evictOn: $evictOn
-        );
     }
 
     private function buildMiddleware(HttpClientInterface $httpClient, int $maxAgeSeconds): CacheStalenessMiddleware
@@ -503,16 +289,6 @@ class CacheStalenessMiddlewareProcessResponseTest extends TestCase
         $cache = new FileCache($request, $this->location);
         $cache->store($this->buildResponse($request, $body));
         $this->overrideTimestamp($cache, $timestamp);
-    }
-
-    private function storeCacheWithoutTimestamp(ProcessingRequest $request, string $body): void
-    {
-        $cache = new FileCache($request, $this->location);
-        $cache->store($this->buildResponse($request, $body));
-
-        $meta = json_decode(file_get_contents($cache->metaFilePath()), true);
-        unset($meta['timestamp']);
-        file_put_contents($cache->metaFilePath(), json_encode($meta));
     }
 
     private function overrideTimestamp(FileCache $cache, int $timestamp): void
