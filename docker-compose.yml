@@ -27,7 +27,6 @@ x-harness-dev: &harness_dev
 services:
   api_dev_mysql:
     image: mysql:9.3.0
-    container_name: api_dev_mysql
     environment:
       MYSQL_ROOT_PASSWORD: tent
     volumes:
@@ -44,7 +43,6 @@ services:
 
   base_build:
     <<: *base
-    container_name: tent_build
     build:
       context: source
       dockerfile: ../dockerfiles/dev_tent/Dockerfile
@@ -57,7 +55,6 @@ services:
     <<: *base
     env_file: .env
     depends_on: [base_build, tent_httpbin, api_dev]
-    container_name: tent_tests
     environment:
       - PHP_ENV=test
       - TEST_SERVER_DOMAIN=tent_app
@@ -71,7 +68,6 @@ services:
     <<: *base
     env_file: .env
     depends_on: [base_build, tent_httpbin, api_dev, frontend_dev]
-    container_name: tent_app
     environment:
       - PHP_ENV=development
       - TENT_OUTPUT_GUARD=off
@@ -84,7 +80,6 @@ services:
   api_dev:
     <<: *base
     depends_on: [base_build, api_dev_mysql, api_dev_phpmyadmin]
-    container_name: api_dev
     volumes:
       - ./docker_volumes/vendor:/home/app/app/vendor
       - ./dev/api:/home/app/app
@@ -95,7 +90,6 @@ services:
 
   frontend_dev:
     env_file: .env
-    container_name: frontend_dev
     image: darthjee/node:0.2.1
     command: npm run server
     volumes:
@@ -105,7 +99,6 @@ services:
   api_dev_phpmyadmin:
     env_file: .env
     image: phpmyadmin/phpmyadmin
-    container_name: api_dev_phpmyadmin
     depends_on: [api_dev_mysql]
     links:
       - api_dev_mysql:mysql
@@ -119,7 +112,6 @@ services:
   tent_httpbin:
     env_file: .env
     image: *httpbin_image
-    container_name: tent_httpbin
 
   ###################
   # Harness (profile: harness), see harness/run.sh
