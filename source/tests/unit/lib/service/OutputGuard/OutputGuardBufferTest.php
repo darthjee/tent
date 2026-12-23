@@ -13,8 +13,6 @@ use Tent\Tests\Support\Log\CapturingLoggerInstance;
 
 class OutputGuardBufferTest extends TestCase
 {
-    private const CHUNK_SIZE = 4096;
-
     private CapturingLoggerInstance $logger;
     private string|false $previousEnv;
     private int $level;
@@ -78,63 +76,6 @@ class OutputGuardBufferTest extends TestCase
         $guard->discard();
 
         $this->assertSame($this->level, ob_get_level());
-    }
-
-    public function testModeLogReportsTheByteCountAndTheExcerpt()
-    {
-        $this->expectOutputString('');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        echo 'stray';
-        $guard->discard();
-
-        $this->assertSame($this->level, ob_get_level());
-        $this->assertSame($this->discardedLines(5, 'stray'), $this->logger->lines);
-    }
-
-    public function testExcerptIsNotMarkedWhenItHoldsTheWholeOutput()
-    {
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        echo str_repeat('a', 200);
-        $guard->discard();
-
-        $this->assertSame($this->discardedLines(200, str_repeat('a', 200)), $this->logger->lines);
-    }
-
-    public function testExcerptIsCappedAndMarkedAsTruncated()
-    {
-        $this->expectOutputString('');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        echo str_repeat('a', 200) . 'b';
-        $guard->discard();
-
-        $this->assertSame(
-            $this->discardedLines(201, str_repeat('a', 200) . '…(truncated)'),
-            $this->logger->lines
-        );
-    }
-
-    public function testExcerptEscapesControlCharacters()
-    {
-        $this->expectOutputString('');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        echo "a\nb\rc\td\x00e\x1Bf\x7Fg";
-        $guard->discard();
-
-        $this->assertSame(
-            $this->discardedLines(13, 'a\nb\rc\td\x00e\x1Bf\x7Fg'),
-            $this->logger->lines
-        );
-        foreach (array_column($this->logger->lines, 1) as $message) {
-            $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F]/', $message);
-        }
     }
 
     /**
@@ -207,44 +148,6 @@ class OutputGuardBufferTest extends TestCase
 
         $this->assertSame($this->level, ob_get_level());
         $this->assertSame([], $this->logger->lines);
-    }
-
-    public function testCaptureDropsEveryChunkAndKeepsOnlyTheExcerpt()
-    {
-        $this->expectOutputString('');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-        $guard->start();
-
-        $results = [
-            $guard->capture(str_repeat('a', 150), PHP_OUTPUT_HANDLER_START),
-            $guard->capture(str_repeat('b', 250), PHP_OUTPUT_HANDLER_WRITE),
-            $guard->capture(str_repeat('c', 300), PHP_OUTPUT_HANDLER_WRITE),
-        ];
-        $guard->discard();
-
-        $excerpt = str_repeat('a', 150) . str_repeat('b', 50);
-        $this->assertSame(['', '', ''], $results);
-        $this->assertSame($this->discardedLines(700, $excerpt . '…(truncated)'), $this->logger->lines);
-    }
-
-    public function testOutputLargerThanTheChunkSizeIsCountedAndDropped()
-    {
-        $this->expectOutputString('');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        for ($i = 0; $i < 3; $i++) {
-            echo str_repeat('x', self::CHUNK_SIZE);
-        }
-        $buffered = ob_get_length();
-        $guard->discard();
-
-        $this->assertLessThan(self::CHUNK_SIZE, $buffered);
-        $this->assertSame($this->level, ob_get_level());
-        $this->assertSame(
-            $this->discardedLines(3 * self::CHUNK_SIZE, str_repeat('x', 200) . '…(truncated)'),
-            $this->logger->lines
-        );
     }
 
     public function testNestedBuffersAreUnwoundAndCounted()

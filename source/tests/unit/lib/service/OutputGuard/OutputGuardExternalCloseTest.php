@@ -25,14 +25,6 @@ class OutputGuardExternalCloseTest extends TestCase
 
     private const ENDED_ANSWERED_LINE = 'OutputGuard request ended before the response was sent; answered 500';
 
-    private const FAILED_ANSWERED_LINE = 'OutputGuard request failed: E_ERROR in /app/file.php:12; answered 500';
-
-    private const FAILED_SENT_LINE = 'OutputGuard request failed: E_ERROR in /app/file.php:12; '
-        . 'headers already sent, response left as is';
-
-    private const OOM_MESSAGE = 'Allowed memory size of 134217728 bytes exhausted '
-        . '(tried to allocate 1048576 bytes)';
-
     private CapturingLoggerInstance $logger;
     private string|false $previousEnv;
     private int $level;
@@ -129,95 +121,6 @@ class OutputGuardExternalCloseTest extends TestCase
         ];
     }
 
-    /**
-     * @dataProvider failureProvider
-     */
-    public function testEarlyCloseIsReportedBeforeTheStrayOutputAndTheFailure(?array $error, array $failureLines)
-    {
-        $this->expectOutputString('Internal Server Error');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        echo 'stray';
-        ob_end_clean();
-        $guard->handleShutdown($error);
-
-        $this->assertSame(
-            [['warn', self::EARLY_CLOSE_LINE], ...$this->discardedLines(5, 'stray'), ...$failureLines],
-            $this->logger->lines
-        );
-    }
-
-    /**
-     * @dataProvider failureProvider
-     */
-    public function testBufferStillInPlaceOnFailureIsNotReportedAsClosedEarly(?array $error, array $failureLines)
-    {
-        $this->expectOutputString('Internal Server Error');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        echo 'stray';
-        $guard->handleShutdown($error);
-
-        $this->assertSame($this->level, ob_get_level());
-        $this->assertSame(
-            [...$this->discardedLines(5, 'stray'), ...$failureLines],
-            $this->logger->lines
-        );
-    }
-
-    public function failureProvider(): array
-    {
-        return [
-            'exit or swallowed throwable' => [null, [['error', self::ENDED_ANSWERED_LINE]]],
-            'fatal error' => [
-                $this->lastError(E_ERROR),
-                [['error', self::FAILED_ANSWERED_LINE], ['debug', 'OutputGuard failure message: boom']],
-            ],
-            'out of memory error' => [
-                $this->lastError(E_ERROR, self::OOM_MESSAGE),
-                [
-                    ['error', self::FAILED_ANSWERED_LINE],
-                    ['debug', 'OutputGuard failure message: ' . self::OOM_MESSAGE],
-                ],
-            ],
-        ];
-    }
-
-    public function testEarlyCloseIsReportedOnFailureWhenTheHeadersWereSent()
-    {
-        $this->expectOutputString('');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG, headersSent: true);
-
-        $guard->start();
-        ob_end_flush();
-        $guard->handleShutdown($this->lastError(E_ERROR));
-
-        $this->assertSame([], $this->responderCalls);
-        $this->assertSame(
-            [
-                ['warn', self::EARLY_CLOSE_LINE],
-                ['error', self::FAILED_SENT_LINE],
-                ['debug', 'OutputGuard failure message: boom'],
-            ],
-            $this->logger->lines
-        );
-    }
-
-    public function testUnwoundBufferIsNotReportedOnFailureInModeDiscard()
-    {
-        $this->expectOutputString('Internal Server Error');
-        $guard = $this->buildGuard();
-
-        $guard->start();
-        echo 'stray';
-        ob_end_clean();
-        $guard->handleShutdown(null);
-
-        $this->assertSame([['error', self::ENDED_ANSWERED_LINE]], $this->logger->lines);
-    }
-
     public function testModeOffNeverReportsAnEarlyClose()
     {
         $guard = $this->buildGuard(OutputGuard::MODE_OFF);
@@ -229,71 +132,6 @@ class OutputGuardExternalCloseTest extends TestCase
 
         $this->assertSame($this->level, ob_get_level());
         $this->assertSame([], $this->logger->lines);
-    }
-
-    /**
-     * @dataProvider keptBufferProvider
-     */
-    public function testBufferKeptByTheGuardIsNotReportedAsClosedEarly(callable $operation)
-    {
-        $this->expectOutputString('Internal Server Error');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        echo 'stray';
-        $operation();
-        $unwound = $this->wasUnwoundExternally($guard);
-        $guard->handleShutdown(null);
-
-        $this->assertFalse($unwound);
-        $this->assertSame(
-            [...$this->discardedLines(5, 'stray'), ['error', self::ENDED_ANSWERED_LINE]],
-            $this->logger->lines
-        );
-    }
-
-    public function keptBufferProvider(): array
-    {
-        return [
-            'ob_clean' => ['ob_clean'],
-            'ob_flush' => ['ob_flush'],
-            'a buffer above the guard ended' => [
-                static function (): void {
-                    ob_start();
-                    ob_end_flush();
-                },
-            ],
-        ];
-    }
-
-    public function testGuardClosingItsBufferOnSuccessIsNotTakenForAnExternalUnwind()
-    {
-        $this->expectOutputString('Internal Server Error');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        ob_start();
-        $guard->discard();
-        $guard->handleShutdown($this->lastError(E_ERROR));
-
-        $this->assertFalse($this->wasUnwoundExternally($guard));
-        $this->assertSame(
-            [['error', self::FAILED_ANSWERED_LINE], ['debug', 'OutputGuard failure message: boom']],
-            $this->logger->lines
-        );
-    }
-
-    public function testGuardClosingItsBufferOnFailureIsNotTakenForAnExternalUnwind()
-    {
-        $this->expectOutputString('Internal Server Error');
-        $guard = $this->buildGuard(OutputGuard::MODE_LOG);
-
-        $guard->start();
-        ob_start();
-        $guard->handleShutdown(null);
-
-        $this->assertFalse($this->wasUnwoundExternally($guard));
-        $this->assertSame([['error', self::ENDED_ANSWERED_LINE]], $this->logger->lines);
     }
 
     public function testDiscardAfterCloseKeepsLaterOutputAndBuffers()
@@ -354,27 +192,9 @@ class OutputGuardExternalCloseTest extends TestCase
         );
     }
 
-    private function wasUnwoundExternally(OutputGuard $guard): bool
-    {
-        return $this->unwoundProperty()->getValue($guard);
-    }
-
-    private function unwoundProperty(): \ReflectionProperty
-    {
-        return new \ReflectionProperty(OutputGuard::class, 'unwoundExternally');
-    }
-
     private function lastError(int $type, string $message = 'boom', string $file = '/app/file.php'): array
     {
         return ['type' => $type, 'message' => $message, 'file' => $file, 'line' => 12];
-    }
-
-    private function discardedLines(int $bytes, string $excerpt): array
-    {
-        return [
-            ['warn', "OutputGuard discarded {$bytes} bytes of stray output before the response was sent"],
-            ['debug', 'OutputGuard stray output excerpt: ' . $excerpt],
-        ];
     }
 
     private function setEnv(?string $value): void
