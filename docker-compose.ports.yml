@@ -1,0 +1,25 @@
+# Opt-in host port publishing for the dev stack, bound to 127.0.0.1.
+#
+# Not applied by a bare "docker compose up"/"docker compose run": only
+# "make dev-up" and "make dev-api" add this file on top of
+# docker-compose.yml. See AGENTS.md and docs/agents/dev-app/docker-compose.md.
+services:
+  tent_app:
+    ports:
+      - 127.0.0.1:8080:80
+
+  api_dev:
+    ports:
+      - 127.0.0.1:8040:80
+
+  frontend_dev:
+    ports:
+      - 127.0.0.1:8030:8080
+
+  api_dev_phpmyadmin:
+    ports:
+      - 127.0.0.1:8050:80
+
+  tent_httpbin:
+    ports:
+      - 127.0.0.1:3060:80
