@@ -125,6 +125,8 @@ make dev                          # Interactive test shell
 
 ## Services
 
+These ports are published only through `docker-compose.ports.yml`, opted into by `make dev-up`/`make dev-api`; a bare `docker compose up`/`run` on `docker-compose.yml` alone binds no host ports.
+
 | Service | Port | Purpose |
 |---------|------|---------|
 | `tent_app` | 8080 | Main Tent proxy |
