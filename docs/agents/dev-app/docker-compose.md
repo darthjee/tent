@@ -1,5 +1,7 @@
 # Docker Compose services
 
+The ports below are published only through `docker-compose.ports.yml`, opted into by `make dev-up`/`make dev-api`; `docker-compose.yml` alone binds no host ports for these services.
+
 | Service | Port | Image | Purpose |
 |---------|------|-------|---------|
 | `api_dev` | 8040 | `darthjee/dev_tent` | PHP/Apache backend; same base image as Tent. Mounts `dev/api/` as the app root. |
