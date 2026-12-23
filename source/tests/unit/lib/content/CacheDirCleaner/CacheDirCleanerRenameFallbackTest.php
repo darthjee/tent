@@ -13,7 +13,7 @@ use Tent\Models\FolderLocation;
 use Tent\Tests\Support\Log\CapturingLoggerInstance;
 use Tent\Tests\Support\Utils\FileSystemUtils;
 
-class CacheDirCleanerRenameTest extends TestCase
+class CacheDirCleanerRenameFallbackTest extends TestCase
 {
     private string $testDir;
     private string $cacheDir;
@@ -40,100 +40,6 @@ class CacheDirCleanerRenameTest extends TestCase
         }
         FileSystemUtils::removeDirRecursive($this->testDir);
         Logger::setInstance(new LoggerInstance());
-    }
-
-    public function testMovesTargetIntoTrashAndDeletesIt()
-    {
-        $this->buildTree([$this->targetDir . '/entry.body', $this->targetDir . '/nested/deep.body']);
-        $cleaner = $this->seamedCleaner();
-        $logger = $this->captureLogs();
-
-        $cleaner->clean('collection', '/users');
-
-        $this->assertCount(1, $cleaner->renames);
-        [$from, $to] = $cleaner->renames[0];
-        $this->assertSame($this->targetDir, $from);
-        $this->assertMatchesRegularExpression(
-            '#^' . preg_quote($this->trashDir . '/', '#') . '\d+\.[0-9a-f]{16}$#',
-            $to
-        );
-        $this->assertSame([$to], $cleaner->walkedDirs);
-        $this->assertDirectoryDoesNotExist($this->targetDir);
-        $this->assertTrashIsEmpty();
-        $this->assertSame([$this->clearedLine()], $logger->lines);
-    }
-
-    public function testNamesTrashEntryAfterTheCurrentTime()
-    {
-        $this->buildTree([$this->targetDir . '/entry.body']);
-        $cleaner = $this->seamedCleaner(null, 1700000000);
-
-        $cleaner->clean('collection', '/users');
-
-        $this->assertStringStartsWith('1700000000.', basename($cleaner->renames[0][1]));
-    }
-
-    public function testCustomTargetIsInvalidatedThroughTheTrash()
-    {
-        $dir = $this->cacheDir . '/games.json/GET';
-        $this->buildTree([$dir . '/entry.body']);
-        $cleaner = $this->seamedCleaner();
-
-        $cleaner->cleanPath('/games.json');
-
-        $this->assertSame($dir, $cleaner->renames[0][0]);
-        $this->assertDirectoryDoesNotExist($dir);
-        $this->assertTrashIsEmpty();
-    }
-
-    public function testReusesExistingTrashFolder()
-    {
-        mkdir($this->trashDir);
-        $this->buildTree([$this->targetDir . '/entry.body']);
-        $logger = $this->captureLogs();
-
-        $this->seamedCleaner()->clean('collection', '/users');
-
-        $this->assertDirectoryDoesNotExist($this->targetDir);
-        $this->assertTrashIsEmpty();
-        $this->assertSame([$this->clearedLine()], $logger->lines);
-    }
-
-    public function testLostRaceIsSilentAndDoesNotWalk()
-    {
-        $this->buildTree([$this->targetDir . '/entry.body']);
-        $cleaner = $this->seamedCleaner(function (string $from): bool {
-            FileSystemUtils::removeDirRecursive($from);
-
-            return false;
-        });
-        $logger = $this->captureLogs();
-
-        $cleaner->clean('collection', '/users');
-
-        $this->assertCount(1, $cleaner->renames);
-        $this->assertSame([], $cleaner->walkedDirs);
-        $this->assertSame([], $logger->lines);
-    }
-
-    public function testWriterRecreatingTargetAfterRenameIsLeftUntouched()
-    {
-        $fresh = $this->targetDir . '/fresh.body';
-        $this->buildTree([$this->targetDir . '/entry.body']);
-        $cleaner = $this->seamedCleaner(function (string $from, string $to) use ($fresh): bool {
-            rename($from, $to);
-            $this->buildTree([$fresh]);
-
-            return true;
-        });
-        $logger = $this->captureLogs();
-
-        $cleaner->clean('collection', '/users');
-
-        $this->assertStringEqualsFile($fresh, 'content');
-        $this->assertFileDoesNotExist($this->targetDir . '/entry.body');
-        $this->assertTrashIsEmpty();
-        $this->assertSame([$this->clearedLine()], $logger->lines);
     }
 
     public function testRenameFailureLogsReasonAndDeletesInPlace()
@@ -269,99 +175,6 @@ class CacheDirCleanerRenameTest extends TestCase
 
         $this->assertDirectoryDoesNotExist($missing);
         $this->assertSame([], $logger->lines);
-    }
-
-    /**
-     * @dataProvider reservedPathProvider
-     */
-    public function testReservedCustomTargetIsIgnored(string $path)
-    {
-        $planted = $this->cacheDir . '/' . trim($path, '/') . '/GET/entry.body';
-        mkdir($this->cacheDir . '/users');
-        $this->buildTree([$planted]);
-        $cleaner = $this->seamedCleaner();
-        $logger = $this->captureLogs();
-
-        $cleaner->cleanPath($path);
-
-        $this->assertStringEqualsFile($planted, 'content');
-        $this->assertSame([], $cleaner->renames);
-        $this->assertSame([], $cleaner->walkedDirs);
-        $this->assertSame([], $logger->lines);
-    }
-
-    public function reservedPathProvider(): array
-    {
-        return [
-            'entry' => ['/.tent-trash/x'],
-            'trash itself' => ['/.tent-trash'],
-            'upper case' => ['/.TENT-TRASH/x'],
-        ];
-    }
-
-    /**
-     * @dataProvider unsafeReservedPathProvider
-     */
-    public function testReservedCustomTargetWithDotSegmentsIsRefusedAsUnsafe(string $path)
-    {
-        $planted = $this->cacheDir . '/' . trim($path, '/') . '/GET/entry.body';
-        mkdir($this->cacheDir . '/users');
-        $this->buildTree([$planted]);
-        $cleaner = $this->seamedCleaner();
-        $logger = $this->captureLogs();
-
-        $cleaner->cleanPath($path);
-
-        $this->assertStringEqualsFile($planted, 'content');
-        $this->assertSame([], $cleaner->renames);
-        $this->assertSame([], $cleaner->walkedDirs);
-        $this->assertSame(
-            [['warn', 'cache cleanup refused — path: ' . $path . ', reason: unsafe path']],
-            $logger->lines
-        );
-    }
-
-    public function unsafeReservedPathProvider(): array
-    {
-        return [
-            'dot segment' => ['/./.tent-trash/x'],
-            'parent segment' => ['/users/../.tent-trash/x'],
-        ];
-    }
-
-    /**
-     * @dataProvider reservedTargetProvider
-     */
-    public function testReservedCollectionAndEntityTargetsAreIgnored(string $target, string $resolved)
-    {
-        $planted = $this->cacheDir . $resolved . '/entry.body';
-        $this->buildTree([$planted]);
-        $cleaner = $this->seamedCleaner();
-        $logger = $this->captureLogs();
-
-        $cleaner->clean($target, '/.tent-trash/x');
-
-        $this->assertStringEqualsFile($planted, 'content');
-        $this->assertSame([], $cleaner->renames);
-        $this->assertSame([], $logger->lines);
-    }
-
-    public function reservedTargetProvider(): array
-    {
-        return [
-            'collection' => ['collection', '/.tent-trash/GET'],
-            'entity' => ['entity', '/.tent-trash/x/GET'],
-        ];
-    }
-
-    public function testDeeperTrashNameIsCleanedNormally()
-    {
-        $dir = $this->cacheDir . '/users/.tent-trash/GET';
-        $this->buildTree([$dir . '/entry.body']);
-
-        $this->seamedCleaner()->cleanPath('/users/.tent-trash');
-
-        $this->assertDirectoryDoesNotExist($dir);
     }
 
     /**
