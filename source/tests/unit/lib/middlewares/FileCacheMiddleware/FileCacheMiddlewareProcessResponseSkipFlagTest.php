@@ -21,7 +21,6 @@ class FileCacheMiddlewareProcessResponseSkipFlagTest extends TestCase
     private $cacheDir;
     private $location;
     private $headers;
-    private $cache;
     private $request;
     private $path;
 
