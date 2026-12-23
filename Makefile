@@ -5,6 +5,13 @@
         ci-push-digest-base ci-check-digest-base ci-merge-base ci-verify-base \
         harness ci-harness
 
+# Per-checkout isolation: Compose's default project name is derived from the
+# directory basename, which two sibling checkouts/worktrees can share. Derive
+# it from the absolute checkout path instead, so every target below that
+# shells out to "docker compose" is automatically isolated from any other
+# checkout on the same host.
+export COMPOSE_PROJECT_NAME := $(shell ./scripts/compose_project_name.sh)
+
 PROJECT?=tent
 DOCKER_ID_USER?=darthjee
 BASE_VERSION?=0.1.0
@@ -48,10 +55,10 @@ dev:
 	docker compose run $(PROJECT)_tests /bin/bash
 
 dev-api:
-	docker compose run api_dev /bin/bash
+	docker compose -f docker-compose.yml -f docker-compose.ports.yml run api_dev /bin/bash
 
 dev-up:
-	docker compose up $(PROJECT)_app
+	docker compose -f docker-compose.yml -f docker-compose.ports.yml up $(PROJECT)_app
 
 ci-push-digest-tent:
 	./scripts/build_docker_image.sh push-digest tent $(ARCH) $(VERSION)

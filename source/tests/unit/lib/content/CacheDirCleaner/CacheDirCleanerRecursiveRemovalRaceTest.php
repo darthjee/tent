@@ -15,7 +15,7 @@ use Tent\Tests\Support\Utils\FileSystemUtils;
 use Tent\Utils\RemovalResult;
 use Tent\Utils\SafeRemover;
 
-class CacheDirCleanerRecursiveRemovalTest extends TestCase
+class CacheDirCleanerRecursiveRemovalRaceTest extends TestCase
 {
     private string $testDir;
     private string $cacheDir;
@@ -37,18 +37,6 @@ class CacheDirCleanerRecursiveRemovalTest extends TestCase
     {
         FileSystemUtils::removeDirRecursive($this->testDir);
         Logger::setInstance(new LoggerInstance());
-    }
-
-    public function testDeletingDirThatNoLongerExistsIsSilentNoOp()
-    {
-        $logger = $this->captureLogs();
-        $cleaner = new CacheDirCleaner(new FolderLocation($this->cacheDir));
-
-        $cleaner->clean('collection', '/users');
-        $cleaner->cleanPath('/users');
-
-        $this->assertSame([], $logger->lines);
-        $this->assertDirectoryDoesNotExist($this->targetDir);
     }
 
     public function testToleratesFileRemovedBetweenIterationAndUnlink()
@@ -101,36 +89,6 @@ class CacheDirCleanerRecursiveRemovalTest extends TestCase
         $this->assertSame([$this->clearedLine()], $logger->lines);
     }
 
-    public function testSymlinkInsideTreeIsRemovedAndTargetUntouched()
-    {
-        $target = $this->outsideDir . '/target.body';
-        $link = $this->targetDir . '/link.body';
-        $this->buildTree([$target]);
-        mkdir($this->targetDir, 0777, true);
-        symlink($target, $link);
-        $cleaner = new CacheDirCleaner(new FolderLocation($this->cacheDir));
-
-        $cleaner->clean('collection', '/users');
-
-        $this->assertDirectoryDoesNotExist($this->targetDir);
-        $this->assertTrashIsEmpty();
-        $this->assertStringEqualsFile($target, 'content');
-    }
-
-    public function testRefusesPathOutsideCacheLocation()
-    {
-        $this->buildTree([$this->outsideDir . '/GET/entry.body']);
-        $escapingLocation = new FolderLocation($this->cacheDir . '/users/../..');
-        $logger = $this->captureLogs();
-        $cleaner = new CacheDirCleaner($escapingLocation);
-
-        $cleaner->clean('collection', 'outside');
-        $cleaner->cleanPath('outside');
-
-        $this->assertFileExists($this->outsideDir . '/GET/entry.body');
-        $this->assertSame([], $logger->lines);
-    }
-
     public function testRestartsWalkAndRemovesUnreachedSiblingsAfterMidWalkRace()
     {
         $visited = $this->targetDir . '/visited.body';
@@ -169,34 +127,6 @@ class CacheDirCleanerRecursiveRemovalTest extends TestCase
         $this->assertTrashEntry($entry);
         $this->assertFileExists($entry . '/entry.body');
         $this->assertClearedWithSingleRootWarning($logger, $entry);
-    }
-
-    public function testResolvedPathThatIsAFileIsLeftUntouched()
-    {
-        $this->buildTree([$this->targetDir]);
-        $logger = $this->captureLogs();
-        $cleaner = new CacheDirCleaner(new FolderLocation($this->cacheDir));
-
-        $cleaner->clean('collection', '/users');
-
-        $this->assertStringEqualsFile($this->targetDir, 'content');
-        $this->assertSame([], $logger->lines);
-    }
-
-    public function testSymlinkedRootIsUnlinkedAndTargetUntouched()
-    {
-        $this->buildTree([$this->outsideDir . '/entry.body', $this->outsideDir . '/nested/deep.body']);
-        mkdir(dirname($this->targetDir), 0777, true);
-        symlink($this->outsideDir, $this->targetDir);
-        $logger = $this->captureLogs();
-        $cleaner = new CacheDirCleaner(new FolderLocation($this->cacheDir));
-
-        $cleaner->clean('collection', '/users');
-
-        $this->assertFalse(is_link($this->targetDir));
-        $this->assertStringEqualsFile($this->outsideDir . '/entry.body', 'content');
-        $this->assertStringEqualsFile($this->outsideDir . '/nested/deep.body', 'content');
-        $this->assertSame([$this->clearedLine()], $logger->lines);
     }
 
     public function testSilentWhenTrashEntryRemovedByConcurrentWriterMidWalk()

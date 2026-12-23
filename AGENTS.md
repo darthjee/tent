@@ -84,6 +84,12 @@ Every spec is listed in [`docs/agents/specs.md`](docs/agents/specs.md), the perm
 
 Use `docker compose run` for one-off commands and `docker compose exec` only when the service is already running via `docker compose up`.
 
+`make` targets and `.claude/scripts/check_*.sh` already isolate each checkout's containers from any other Tent checkout/worktree on the same host, automatically, via `scripts/compose_project_name.sh` (no hardcoded `container_name`, and `COMPOSE_PROJECT_NAME` derived from the checkout's absolute path rather than its directory basename). If you type a bare `docker compose ...` command directly instead of going through those entry points, run this once per shell session first to get the same isolation:
+
+```bash
+export COMPOSE_PROJECT_NAME="$(./scripts/compose_project_name.sh)"
+```
+
 ### Backend (PHP)
 ```bash
 docker compose run --rm tent_tests composer tests              # All tests
@@ -125,13 +131,15 @@ make dev                          # Interactive test shell
 
 ## Services
 
-| Service | Port | Purpose |
-|---------|------|---------|
-| `tent_app` | 8080 | Main Tent proxy |
-| `api_dev` | 8040 | Mock backend API |
-| `frontend_dev` | 8030 | Vite dev server |
-| `api_dev_phpmyadmin` | 8050 | DB management UI |
-| `tent_httpbin` | 3060 | HTTPBin for testing |
+These ports are published only through `docker-compose.ports.yml`, opted into by `make dev-up`/`make dev-api`; a bare `docker compose up`/`run` on `docker-compose.yml` alone binds no host ports. Each port is overridable via an env var (default shown below), so a second checkout can run `make dev-up`/`make dev-api` concurrently on different host ports (e.g. `TENT_APP_PORT=8081 make dev-up`).
+
+| Service | Port | Override variable | Purpose |
+|---------|------|--------------------|---------|
+| `tent_app` | 8080 | `TENT_APP_PORT` | Main Tent proxy |
+| `api_dev` | 8040 | `API_DEV_PORT` | Mock backend API |
+| `frontend_dev` | 8030 | `FRONTEND_DEV_PORT` | Vite dev server |
+| `api_dev_phpmyadmin` | 8050 | `API_DEV_PHPMYADMIN_PORT` | DB management UI |
+| `tent_httpbin` | 3060 | `TENT_HTTPBIN_PORT` | HTTPBin for testing |
 
 ## Language
 
