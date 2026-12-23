@@ -19,7 +19,7 @@ use Tent\Models\Response;
 use Tent\Tests\Support\Log\CapturingLoggerInstance;
 use Tent\Tests\Support\Utils\FileSystemUtils;
 
-class CacheStalenessMiddlewareSentinelTest extends TestCase
+class CacheStalenessMiddlewareSentinelLifecycleTest extends TestCase
 {
     private const TTL = 300;
     private const OVERFLOWING_TIMESTAMP = '99999999999999999999999999';
@@ -100,37 +100,6 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         Logger::setInstance(new LoggerInstance());
     }
 
-    public function testSentinelIsARegularFileNotWritableByOthers()
-    {
-        $this->buildMiddleware()->processResponse($this->request->response());
-
-        $this->assertSame([['link' => false, 'file' => true, 'mode' => 0644]], $this->scheduled);
-        $this->assertFileDoesNotExist($this->sentinel);
-    }
-
-    public function testSentinelReplacesADanglingLinkWithoutCreatingItsTarget()
-    {
-        symlink($this->outsideFile, $this->sentinel);
-
-        $this->buildMiddleware()->processResponse($this->request->response());
-
-        $this->assertSame([['link' => false, 'file' => true, 'mode' => 0644]], $this->scheduled);
-        $this->assertFileDoesNotExist($this->outsideFile);
-    }
-
-    public function testLinkToAnExistingOutsideFileDebouncesWithoutTouchingIt()
-    {
-        file_put_contents($this->outsideFile, 'untouched');
-        symlink($this->outsideFile, $this->sentinel);
-
-        $this->buildMiddleware()->processResponse($this->request->response());
-
-        // 'untouched' is not a timestamp: the sentinel is dated by the modification time of
-        // the link target, which was just written, hence it is fresh.
-        $this->assertSame([], $this->scheduled);
-        $this->assertStringEqualsFile($this->outsideFile, 'untouched');
-    }
-
     /**
      * A link appearing after the debounce check is only reachable by calling the writer.
      */
@@ -202,38 +171,6 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         $this->assertStringEqualsFile($this->sentinel, $written);
     }
 
-    public function testOnlyTheStartOfAnOversizedSentinelIsRead()
-    {
-        // Read as a whole, the content would be a current timestamp, and would debounce.
-        $this->leaveSentinel(str_repeat(' ', 32) . time(), -3600);
-        $before = time();
-
-        $this->buildMiddleware(self::TTL)->processResponse($this->request->response());
-
-        $this->assertTakenOverSince($before);
-    }
-
-    public function disabledTtlProvider(): array
-    {
-        return [
-            'zero' => [0],
-            'negative' => [-1],
-        ];
-    }
-
-    /**
-     * @dataProvider disabledTtlProvider
-     */
-    public function testDisabledTtlNeverTakesASentinelOver(int $ttl)
-    {
-        $written = $this->leaveSentinel(-86400, -86400);
-
-        $this->buildMiddleware($ttl)->processResponse($this->request->response());
-
-        $this->assertSame([], $this->scheduled);
-        $this->assertStringEqualsFile($this->sentinel, $written);
-    }
-
     public function testAbandonedLinkIsReplacedWithoutTouchingItsTarget()
     {
         file_put_contents($this->outsideFile, '1000');
@@ -284,35 +221,6 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
 
         $this->assertSame(1400, $this->invokePrivate($middleware, 'writeSentinel', $this->sentinel));
         $this->assertStringEqualsFile($this->sentinel, '1400');
-    }
-
-    public function testFifoSentinelIsNeverRead()
-    {
-        if (!function_exists('posix_mkfifo')) {
-            $this->markTestSkipped('posix_mkfifo() is not available');
-        }
-
-        $this->assertTrue(posix_mkfifo($this->fifo, 0644));
-        // Both ends stay open, so reading neither blocks on open nor loses the content: it
-        // would find an ancient timestamp, and take the sentinel over. The content fills the
-        // 32 bytes read limit, as a shorter one would leave such a read waiting for more.
-        $this->fifoHandle = fopen($this->fifo, 'r+');
-        fwrite($this->fifoHandle, str_pad('1000', 32));
-        touch($this->fifo, time());
-        symlink($this->fifo, $this->sentinel);
-
-        $middleware = $this->buildMiddleware(self::TTL);
-        $middleware->processResponse($this->request->response());
-
-        $this->assertSame([], $this->scheduled);
-
-        // Neither is it read when releasing: the refresh owning 1000 would then remove it.
-        $logger = new CapturingLoggerInstance();
-        Logger::setInstance($logger);
-        $this->invokePrivate($middleware, 'releaseSentinel', $this->sentinel, 1000, '/users', time());
-
-        $this->assertTrue(is_link($this->sentinel));
-        $this->assertSame([['debug', self::UNREADABLE_MESSAGE]], $logger->lines);
     }
 
     public function testSlowRefreshKeepsTheSentinelOfTheRefreshWhichTookItOver()
@@ -490,121 +398,6 @@ class CacheStalenessMiddlewareSentinelTest extends TestCase
         } else {
             $this->assertStringEqualsFile($this->sentinel, $left);
         }
-    }
-
-    public function freshnessProvider(): array
-    {
-        // TTL, age and whether the sentinel is fresh.
-        return [
-            'unknown age' => [self::TTL, null, true],
-            'zero TTL' => [0, 86400, true],
-            'negative TTL' => [-1, 86400, true],
-            'negative TTL, zero age' => [-1, 0, true],
-            'age equal to the TTL' => [self::TTL, self::TTL, true],
-            'age over the TTL' => [self::TTL, self::TTL + 1, false],
-            'negative age' => [self::TTL, -30, true],
-        ];
-    }
-
-    /**
-     * @dataProvider freshnessProvider
-     */
-    public function testIsFresh(int $ttl, ?int $age, bool $expected)
-    {
-        $this->assertSame($expected, $this->invokePrivate($this->buildMiddleware($ttl), 'isFresh', $age));
-    }
-
-    public function testSentinelWhichCannotBeDatedHasNoAge()
-    {
-        $this->assertFileDoesNotExist($this->sentinel);
-
-        $this->assertNull(
-            $this->invokePrivate($this->buildMiddleware(), 'sentinelAge', $this->sentinel, time())
-        );
-    }
-
-    public function testTakeoverIsLoggedOnceAsAWarning()
-    {
-        $this->leaveSentinel(-3600, -3600);
-        $logger = new CapturingLoggerInstance();
-        Logger::setInstance($logger);
-
-        $this->buildMiddleware(self::TTL)->processResponse($this->request->response());
-
-        $warnings = $this->messagesAt($logger, 'warn');
-        $this->assertCount(1, $warnings);
-        $this->assertMatchesRegularExpression(
-            '#^\[stale\] - refresh sentinel expired \(refresh crashed or slower than TTL\), ' .
-            'taking over — uri: /users, age: 36\d\d, sentinelTtlSeconds: 300$#',
-            $warnings[0]
-        );
-    }
-
-    public function testDebounceIsLoggedAsDebugWithoutAWarning()
-    {
-        $this->leaveSentinel(-100, 0);
-        $logger = new CapturingLoggerInstance();
-        Logger::setInstance($logger);
-
-        $this->buildMiddleware(self::TTL)->processResponse($this->request->response());
-
-        $this->assertContains(
-            '[stale] - refresh already in progress, skipping — uri: /users',
-            $this->messagesAt($logger, 'debug')
-        );
-        $this->assertSame([], $this->messagesAt($logger, 'warn'));
-    }
-
-    public function entryAgeProvider(): array
-    {
-        // Current time and number of refreshes, for an entry stored at 1000 with a max age of 300.
-        return [
-            'age equal to the max age' => [1300, 0],
-            'age over the max age' => [1400, 1],
-        ];
-    }
-
-    /**
-     * @dataProvider entryAgeProvider
-     */
-    public function testEntryAgeIsComputedAgainstTheClock(int $now, int $expectedRefreshes)
-    {
-        $this->setEntryTimestamp(1000);
-
-        $this->buildMiddleware(clock: $this->fixedClock($now))->processResponse($this->request->response());
-
-        $this->assertCount($expectedRefreshes, $this->scheduled);
-    }
-
-    public function testSentinelHoldsTheTimeOfTheClock()
-    {
-        $this->setEntryTimestamp(1000);
-
-        $this->buildMiddleware(clock: $this->fixedClock(1400))->processResponse($this->request->response());
-
-        $this->assertSame(['1400'], $this->scheduledContents);
-    }
-
-    public function testSentinelAgeEqualToTheTtlByTheClockDebounces()
-    {
-        $this->setEntryTimestamp(100);
-        file_put_contents($this->sentinel, '1000');
-
-        $this->buildMiddleware(60, $this->fixedClock(1060))->processResponse($this->request->response());
-
-        $this->assertSame([], $this->scheduled);
-        $this->assertStringEqualsFile($this->sentinel, '1000');
-    }
-
-    public function testSentinelAgeOverTheTtlByTheClockIsTakenOver()
-    {
-        $this->setEntryTimestamp(100);
-        file_put_contents($this->sentinel, '1000');
-
-        $this->buildMiddleware(60, $this->fixedClock(1061))->processResponse($this->request->response());
-
-        $this->assertSame(['1061'], $this->scheduledContents);
-        $this->assertSame(1, $this->refreshes);
     }
 
     private function sentinelState(): array
