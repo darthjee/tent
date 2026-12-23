@@ -20,7 +20,7 @@ use Tent\Tests\Support\Utils\PhpWarningCatcher;
  * Boundaries assume the Linux limits: 255 bytes per name and a `PATH_MAX` of 4096,
  * out of which PHP accepts paths of 4094 bytes at most.
  */
-class FileCacheOverlongPathTest extends TestCase
+class FileCacheOverlongPathMissBehaviorTest extends TestCase
 {
     // Length of the `.tmp-<16 hex>` suffix of the temporary files.
     private const TEMPORARY_SUFFIX_LENGTH = 21;
@@ -99,24 +99,6 @@ class FileCacheOverlongPathTest extends TestCase
         $this->assertSame($before, $this->listTree());
     }
 
-    /**
-     * @dataProvider overlongCaseProvider
-     */
-    public function testLogsASingleWarning(string $case)
-    {
-        $cache = $this->buildOverlongCache($case);
-
-        $cache->exists();
-        $cache->store($this->buildResponse());
-        $cache->remove();
-
-        $this->assertCount(1, $this->logger->lines);
-        [$level, $message] = $this->logger->lines[0];
-        $this->assertSame('warn', $level);
-        $this->assertStringStartsWith('cache bypassed — path: ', $message);
-        $this->assertStringEndsWith(', reason: path too long', $message);
-    }
-
     public function overlongCaseProvider(): array
     {
         return [
@@ -167,32 +149,6 @@ class FileCacheOverlongPathTest extends TestCase
         ];
     }
 
-    public function testSegmentOf255BytesIsStored()
-    {
-        $cache = $this->buildCache('/a/' . str_repeat('s', 255));
-
-        $this->assertStoredAndReadBack($cache);
-    }
-
-    public function testDerivedPathOfTheLongestLengthIsStored()
-    {
-        $cache = $this->buildCache($this->pathWithLongestDerivedFile(self::LONGEST_PATH));
-
-        $this->assertSame(
-            self::LONGEST_PATH,
-            strlen($cache->metaFilePath()) + self::TEMPORARY_SUFFIX_LENGTH
-        );
-        $this->assertStoredAndReadBack($cache);
-    }
-
-    public function testHashOf224CharactersIsStored()
-    {
-        $cache = $this->buildCache('/a', 'GET', str_repeat('h', 224));
-
-        $this->assertSame(255, strlen(basename($cache->metaFilePath())) + self::TEMPORARY_SUFFIX_LENGTH);
-        $this->assertStoredAndReadBack($cache);
-    }
-
     public function testUnsafeAndOverlongPathIsOnlyReportedAsUnsafe()
     {
         $path = '/a/../' . str_repeat('s', 300);
@@ -201,37 +157,6 @@ class FileCacheOverlongPathTest extends TestCase
 
         $message = 'cache bypassed — path: ' . $path . ', method: GET, reason: unsafe path';
         $this->assertSame([['warn', $message]], $this->logger->lines);
-    }
-
-    public function testLoggedPathIsTruncated()
-    {
-        $path = '/' . str_repeat('a', 199) . str_repeat('b', 2800);
-
-        $this->buildCache($path);
-
-        $message = 'cache bypassed — path: /' . str_repeat('a', 199) . '… (3000 bytes)' .
-            ', method: GET, reason: path too long';
-        $this->assertSame([['warn', $message]], $this->logger->lines);
-        $this->assertStringNotContainsString($path, $this->logger->lines[0][1]);
-    }
-
-    public function testLoggedMethodIsTruncated()
-    {
-        $this->buildCache('/a', str_repeat('M', 3000));
-
-        $message = 'cache bypassed — path: /a, method: ' . str_repeat('M', 200) . '… (3000 bytes)' .
-            ', reason: path too long';
-        $this->assertSame([['warn', $message]], $this->logger->lines);
-    }
-
-    private function assertStoredAndReadBack(FileCache $cache): void
-    {
-        $cache->store($this->buildResponse());
-
-        $this->assertTrue($cache->exists());
-        $this->assertSame('cached body', $cache->content());
-        $this->assertNotNull($cache->timestamp());
-        $this->assertSame([], $this->logger->lines);
     }
 
     private function buildOverlongCache(string $case): FileCache
