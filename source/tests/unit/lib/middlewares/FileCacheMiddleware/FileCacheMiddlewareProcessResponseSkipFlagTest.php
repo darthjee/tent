@@ -1,0 +1,156 @@
+<?php
+
+namespace Tent\Tests\Middlewares\FileCacheMiddleware;
+
+require_once __DIR__ . '/../../../../support/loader.php';
+
+
+use PHPUnit\Framework\TestCase;
+use Tent\Middlewares\FileCacheMiddleware;
+use Tent\Models\FolderLocation;
+use Tent\Models\Response;
+use Tent\Models\ProcessingRequest;
+use Tent\Content\FileCache;
+use Tent\Log\Logger;
+use Tent\Log\LoggerInstance;
+use Tent\Log\NullLoggerInstance;
+use Tent\Tests\Support\Utils\FileSystemUtils;
+
+class FileCacheMiddlewareProcessResponseSkipFlagTest extends TestCase
+{
+    private $cacheDir;
+    private $location;
+    private $headers;
+    private $request;
+    private $path;
+
+    protected function setUp(): void
+    {
+        $this->cacheDir = sys_get_temp_dir() . '/filecache_middleware_test_' . uniqid();
+        mkdir($this->cacheDir);
+        $this->location = new FolderLocation($this->cacheDir);
+        Logger::setInstance(new NullLoggerInstance());
+    }
+
+    protected function tearDown(): void
+    {
+        FileSystemUtils::removeDirRecursive($this->cacheDir);
+        Logger::setInstance(new LoggerInstance());
+    }
+
+    public function testProcessResponseDoesNotStoreWhenCacheSkippedFlagIsSet()
+    {
+        $response = $this->buildResponse(200);
+        $this->request->skipCache();
+
+        $this->buildMiddleware()->processResponse($response);
+
+        $this->assertFalse((new FileCache($this->request, $this->location))->exists());
+    }
+
+    public function testProcessResponseKeepsExistingEntryWhenCacheSkippedFlagIsSet()
+    {
+        $this->buildMiddleware()->processResponse($this->buildResponse(200));
+        $before = new FileCache($this->request, $this->location);
+        $timestamp = $before->timestamp();
+
+        $response = new Response([
+            'body' => 'new body', 'httpCode' => 200, 'headers' => $this->headers,
+            'request' => $this->request
+        ]);
+        $this->request->skipCache();
+        $this->buildMiddleware()->processResponse($response);
+
+        $after = new FileCache($this->request, $this->location);
+        $this->assertEquals('cached body', $after->content());
+        $this->assertEquals($timestamp, $after->timestamp());
+    }
+
+    public function testProcessResponseStoresNothingWithRequireCacheHeaderWhenFlagIsSet()
+    {
+        $response = $this->buildResponse(200, [], ['X-Cache-Allow: 1']);
+        $this->request->skipCache();
+
+        FileCacheMiddleware::build([
+            'location' => $this->cacheDir,
+            'require_cache_header' => 'X-Cache-Allow',
+            'matchers' => [
+                ['class' => \Tent\Matchers\StatusCodeMatcher::class, 'httpCodes' => [200]]
+            ],
+        ])->processResponse($response);
+
+        $this->assertFalse((new FileCache($this->request, $this->location))->exists());
+        $this->assertEquals($this->headers, $response->headers());
+    }
+
+    public function testProcessResponseDoesNotEvictWhenCacheSkippedFlagIsSet()
+    {
+        $this->buildEvictingMiddleware(['4xx'])->processResponse($this->buildResponse(200));
+        $response = $this->buildResponse(401);
+        $this->request->skipCache();
+
+        $this->buildEvictingMiddleware(['4xx'])->processResponse($response);
+
+        $this->assertTrue((new FileCache($this->request, $this->location))->exists());
+    }
+
+    public function testProcessResponseWithBareRequestFallbackBehavesAsBefore()
+    {
+        $response = new Response(['body' => 'cached body', 'httpCode' => 200, 'headers' => []]);
+
+        $middleware = FileCacheMiddleware::build([
+            'location' => $this->cacheDir,
+            'require_cache_header' => 'X-Cache-Allow',
+        ]);
+
+        $this->assertSame($response, $middleware->processResponse($response));
+    }
+
+    private function buildResponse(int $httpCode, array $requestHeaders = [], array $responseHeaders = [])
+    {
+        $this->path = '/file.txt';
+        $this->headers = array_merge(['Content-Type: text/plain', 'Content-Length: 11'], $responseHeaders);
+        $this->request = $this->buildRequest($this->path, 'GET', $requestHeaders);
+
+        return new Response([
+            'body' => 'cached body', 'httpCode' => $httpCode, 'headers' => $this->headers,
+            'request' => $this->request
+        ]);
+    }
+
+    private function buildRequest(string $path, string $method, array $headers = []): ProcessingRequest
+    {
+        return new ProcessingRequest([
+            'headers' => $headers,
+            'requestPath' => $path,
+            'requestMethod' => $method
+        ]);
+    }
+
+    private function buildMiddleware(array $httpCodes = [200]): FileCacheMiddleware
+    {
+        return FileCacheMiddleware::build([
+            'location' => $this->cacheDir,
+            'matchers' => [
+                [
+                    'class' => \Tent\Matchers\StatusCodeMatcher::class,
+                    'httpCodes' => $httpCodes,
+                ]
+            ],
+        ]);
+    }
+
+    private function buildEvictingMiddleware(array $evictOn): FileCacheMiddleware
+    {
+        return FileCacheMiddleware::build([
+            'location' => $this->cacheDir,
+            'matchers' => [
+                [
+                    'class' => \Tent\Matchers\StatusCodeMatcher::class,
+                    'httpCodes' => ['2xx', '4xx'],
+                ]
+            ],
+            'evictOn' => $evictOn,
+        ]);
+    }
+}
