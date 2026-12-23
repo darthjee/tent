@@ -15,7 +15,7 @@ use Tent\Models\ProcessingRequest;
 use Tent\Content\FileCache;
 use Tent\Tests\Support\Utils\FileSystemUtils;
 
-class FileCacheMiddlewareProcessRequestTest extends TestCase
+class FileCacheMiddlewareProcessRequestBasicsTest extends TestCase
 {
     private $cacheDir;
     private $location;
@@ -157,68 +157,6 @@ class FileCacheMiddlewareProcessRequestTest extends TestCase
         $middleware->processRequest($this->request);
     }
 
-    public function testProcessRequestWithSkipCacheHeaderConfiguredAndMissingKeepsCurrentBehavior()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET');
-        $this->buildCache();
-
-        $middleware = $this->buildMiddleware([
-            'skip_cache_header' => 'X-Skip-Cache'
-        ]);
-        $result = $middleware->processRequest($this->request);
-
-        $this->assertTrue($result->hasResponse());
-    }
-
-    public function testProcessRequestSkipsCacheReadWhenSkipCacheHeaderIsPresent()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET', [
-            'X-Skip-Cache' => '1'
-        ]);
-        $this->buildCache();
-
-        $middleware = $this->buildMiddleware([
-            'skip_cache_header' => 'X-Skip-Cache'
-        ]);
-        $result = $middleware->processRequest($this->request);
-
-        $this->assertFalse($result->hasResponse());
-        $this->assertSame($this->request, $result);
-    }
-
-    public function testProcessRequestSkipsCacheReadCaseInsensitively()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET', [
-            'x-skip-cache' => '1'
-        ]);
-        $this->buildCache();
-
-        $middleware = $this->buildMiddleware([
-            'skip_cache_header' => 'X-SKIP-CACHE'
-        ]);
-        $result = $middleware->processRequest($this->request);
-
-        $this->assertFalse($result->hasResponse());
-    }
-
-    public function testProcessRequestWithRequireCacheHeaderConfiguredHasNoEffectOnCacheRead()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET');
-        $this->buildCache();
-
-        $middleware = $this->buildMiddleware([
-            'require_cache_header' => 'X-Cache-Allow'
-        ]);
-        $result = $middleware->processRequest($this->request);
-
-        $this->assertTrue($result->hasResponse());
-        $this->assertEquals('cached body', $result->response()->body());
-    }
-
     private function buildRequest(string $path, string $method, array $headers = []): ProcessingRequest
     {
         return new ProcessingRequest([
@@ -245,98 +183,5 @@ class FileCacheMiddlewareProcessRequestTest extends TestCase
         ]);
         $cache = new FileCache($this->request, $this->location);
         $cache->store($this->response);
-    }
-
-    public function testProcessRequestTreatsEvictedStoredCodeAsMiss()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET');
-        $this->buildCacheWithCode(404);
-
-        $result = $this->buildMiddleware(['evictOn' => ['4xx']])->processRequest($this->request);
-
-        $this->assertFalse($result->hasResponse());
-    }
-
-    public function testProcessRequestRemovesEvictedEntryFiles()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET');
-        $this->buildCacheWithCode(404);
-
-        $this->buildMiddleware(['evictOn' => ['4xx']])->processRequest($this->request);
-
-        $this->assertFalse((new FileCache($this->request, $this->location))->exists());
-    }
-
-    public function testProcessRequestServesNonMatchingCodeWithEvictOn()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET');
-        $this->buildCache();
-
-        $result = $this->buildMiddleware(['evictOn' => ['4xx']])->processRequest($this->request);
-
-        $this->assertEquals('cached body', $result->response()->body());
-    }
-
-    public function testProcessRequestServesStoredErrorByDefault()
-    {
-        $this->path = '/file.txt';
-        $this->request = $this->buildRequest($this->path, 'GET');
-        $this->buildCacheWithCode(404);
-
-        $result = $this->buildMiddleware()->processRequest($this->request);
-
-        $this->assertEquals(404, $result->response()->httpCode());
-    }
-
-    private function buildCacheWithCode(int $httpCode): void
-    {
-        $response = new Response([
-            'body' => 'cached body',
-            'httpCode' => $httpCode,
-            'headers' => ['Content-Type: text/plain'],
-            'request' => $this->request
-        ]);
-        (new FileCache($this->request, $this->location))->store($response);
-    }
-
-    public function testProcessRequestSkipsReadWhenCacheSkippedFlagIsSet()
-    {
-        $this->request = $this->buildRequest('/file.txt', 'GET');
-        $this->buildCache();
-        $this->request->skipCache();
-
-        $result = $this->buildMiddleware()->processRequest($this->request);
-
-        $this->assertFalse($result->hasResponse());
-    }
-
-    public function testProcessRequestSkipsReadWhenFlagSetAndMatchersWouldPass()
-    {
-        $this->request = $this->buildRequest('/file.txt', 'GET');
-        $this->buildCache();
-        $this->request->skipCache();
-
-        $result = $this->buildMiddleware([
-            'matchers' => [
-                ['class' => \Tent\Matchers\RequestMethodMatcher::class, 'requestMethods' => ['GET']]
-            ]
-        ])->processRequest($this->request);
-
-        $this->assertFalse($result->hasResponse());
-        $this->assertTrue((new FileCache($this->request, $this->location))->exists());
-    }
-
-    public function testProcessRequestDoesNotEvictWhenCacheSkippedFlagIsSet()
-    {
-        $this->request = $this->buildRequest('/file.txt', 'GET');
-        $this->buildCacheWithCode(404);
-        $this->request->skipCache();
-
-        $this->buildMiddleware(['evictOn' => ['4xx']])->processRequest($this->request);
-
-        $this->assertTrue((new FileCache($this->request, $this->location))->exists());
     }
 }
