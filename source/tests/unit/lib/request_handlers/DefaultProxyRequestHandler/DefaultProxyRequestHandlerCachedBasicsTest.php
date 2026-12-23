@@ -11,12 +11,11 @@ use Tent\Models\Response;
 use Tent\Tests\Support\Utils\FileSystemUtils;
 use Tent\Models\FolderLocation;
 use Tent\Content\FileCache;
-use Tent\Http\HttpClientInterface;
 use Tent\Log\Logger;
 use Tent\Log\LoggerInstance;
 use Tent\Log\NullLoggerInstance;
 
-class DefaultProxyRequestHandlerCachedTest extends TestCase
+class DefaultProxyRequestHandlerCachedBasicsTest extends TestCase
 {
     private ?string $host = null;
     private ?ProcessingRequest $request = null;
@@ -121,144 +120,6 @@ class DefaultProxyRequestHandlerCachedTest extends TestCase
         $response = $handler->handleRequest($incomingRequest);
 
         $this->assertSame($this->cachedBody, $response->body());
-    }
-
-    public function testHandleRequestSkipsCacheWhenSkipCacheHeaderIsPresent()
-    {
-        $this->initVariables([
-            'requestHeaders' => [
-                'x-skip-cache' => '1'
-            ]
-        ]);
-        $this->buildCache();
-
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->expects($this->once())
-            ->method('request')
-            ->willReturn([
-                'body' => 'upstream body',
-                'httpCode' => 200,
-                'headers' => ['Content-Type: text/plain']
-            ]);
-
-        $handler = DefaultProxyRequestHandler::build([
-            'type' => 'default_proxy',
-            'host' => $this->baseUrl,
-            'cache' => $this->cacheDir,
-            'cacheCodes' => ['2xx'],
-            'skip_cache_header' => 'X-SKIP-CACHE'
-        ]);
-
-        $reflection = new \ReflectionClass($handler);
-        $property = $reflection->getParentClass()->getProperty('httpClient');
-        $property->setAccessible(true);
-        $property->setValue($handler, $httpClient);
-
-        $response = $handler->handleRequest($this->request);
-
-        $this->assertSame('upstream body', $response->body());
-    }
-
-    public function testHandleRequestCachesUpstreamResponseWhenRequireCacheHeaderIsPresent()
-    {
-        $this->initVariables();
-
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->expects($this->once())
-            ->method('request')
-            ->willReturn([
-                'body' => 'upstream body',
-                'httpCode' => 200,
-                'headers' => ['Content-Type: text/plain', 'X-Cache-Allow: 1']
-            ]);
-
-        $handler = DefaultProxyRequestHandler::build([
-            'host' => $this->baseUrl,
-            'cache' => $this->cacheDir,
-            'cacheCodes' => ['2xx'],
-            'require_cache_header' => 'X-Cache-Allow'
-        ]);
-
-        $reflection = new \ReflectionClass($handler);
-        $property = $reflection->getParentClass()->getProperty('httpClient');
-        $property->setAccessible(true);
-        $property->setValue($handler, $httpClient);
-
-        $response = $handler->handleRequest($this->request);
-
-        $this->assertSame('upstream body', $response->body());
-
-        $location = new FolderLocation($this->cacheDir);
-        $cache = new FileCache($this->request, $location);
-        $this->assertTrue($cache->exists());
-    }
-
-    public function testHandleRequestStripsDefaultDangerousHeadersFromCacheStorage()
-    {
-        $this->initVariables();
-
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->expects($this->once())
-            ->method('request')
-            ->willReturn([
-                'body' => 'upstream body',
-                'httpCode' => 200,
-                'headers' => ['Content-Type: text/plain', 'Set-Cookie: session=abc']
-            ]);
-
-        $handler = DefaultProxyRequestHandler::build([
-            'host' => $this->baseUrl,
-            'cache' => $this->cacheDir,
-            'cacheCodes' => ['2xx'],
-        ]);
-
-        $reflection = new \ReflectionClass($handler);
-        $property = $reflection->getParentClass()->getProperty('httpClient');
-        $property->setAccessible(true);
-        $property->setValue($handler, $httpClient);
-
-        $response = $handler->handleRequest($this->request);
-
-        $this->assertContains('Set-Cookie: session=abc', $response->headers());
-
-        $location = new FolderLocation($this->cacheDir);
-        $cache = new FileCache($this->request, $location);
-        $this->assertTrue($cache->exists());
-        $this->assertNotContains('Set-Cookie: session=abc', $cache->headers());
-    }
-
-    public function testHandleRequestDoesNotCacheUpstreamResponseWhenRequireCacheHeaderIsMissing()
-    {
-        $this->initVariables();
-
-        $httpClient = $this->createMock(HttpClientInterface::class);
-        $httpClient->expects($this->once())
-            ->method('request')
-            ->willReturn([
-                'body' => 'upstream body',
-                'httpCode' => 200,
-                'headers' => ['Content-Type: text/plain']
-            ]);
-
-        $handler = DefaultProxyRequestHandler::build([
-            'host' => $this->baseUrl,
-            'cache' => $this->cacheDir,
-            'cacheCodes' => ['2xx'],
-            'require_cache_header' => 'X-Cache-Allow'
-        ]);
-
-        $reflection = new \ReflectionClass($handler);
-        $property = $reflection->getParentClass()->getProperty('httpClient');
-        $property->setAccessible(true);
-        $property->setValue($handler, $httpClient);
-
-        $response = $handler->handleRequest($this->request);
-
-        $this->assertSame('upstream body', $response->body());
-
-        $location = new FolderLocation($this->cacheDir);
-        $cache = new FileCache($this->request, $location);
-        $this->assertFalse($cache->exists());
     }
 
     private function initVariables(array $overrides = []): void
