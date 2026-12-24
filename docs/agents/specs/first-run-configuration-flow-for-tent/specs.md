@@ -1,6 +1,6 @@
 # First-run configuration flow for Tent
 
-- **Status:** Drafting
+- **Status:** Ready
 - **Origin:** #406
 - **Folded by:** #411
 
