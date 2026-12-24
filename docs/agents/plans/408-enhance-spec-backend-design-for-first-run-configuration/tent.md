@@ -2,7 +2,7 @@
 
 Main plan: [plan.md](plan.md)
 
-Spec: [First-run configuration flow for Tent](../../specs/first-run-configuration-flow-for-tent/specs.md)
+Spec: [First-run configuration flow for Tent](docs/agents/specs/first-run-configuration-flow-for-tent/specs.md)
 
 Spec revision: `sha256:8e49569fcb6e8775869c9bad8d07a4f6bfc73260bad22f2b9fc4f344b67557cc`
 
