@@ -10,7 +10,7 @@ Generates the spec hub for the first-run-configuration epic (#406): creates `doc
 
 Issue #407 is the "generation" sub-issue of the Flow A split of #406 (first-run configuration flow for Tent: a setup UI, backend endpoints, and lock-in protection shown/enforced when Tent has no configuration yet). This issue's job is only to create the spec hub and stub its two parts as outlines — full design prose is the job of the two enhancement sub-issues that follow (backend design, frontend design). The hub tracks pipeline status (`Drafting` → `Ready` → `Implementing`) and a `## Fold map` that says where the finished design eventually lands under `docs/agents` once the fold issue (#411) retires the spec.
 
-Spec: [First-run configuration flow for Tent](../specs/first-run-configuration-flow-for-tent/specs.md)
+Spec: [First-run configuration flow for Tent](docs/agents/specs/first-run-configuration-flow-for-tent/specs.md)
 Spec revision: `sha256:8e49569fcb6e8775869c9bad8d07a4f6bfc73260bad22f2b9fc4f344b67557cc`
 The spec wins on technical detail; the issue on scope.
 
