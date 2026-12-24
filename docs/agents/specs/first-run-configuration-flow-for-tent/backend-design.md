@@ -46,7 +46,7 @@ New class `Tent\Service\ConfigurationLoader::loadFromFile(string $path): void` �
 
 1. `configure.php` exists → `require_once` it (legacy path, untouched).
 2. Else `configuration.json` exists → load it via `ConfigurationLoader::loadFromFile()`.
-3. Else unconfigured → register only the two setup-only rules below (no proxied routes).
+3. Else unconfigured → register only the setup-only rules (no proxied routes): the two API rules below, plus the rules serving the wizard's static assets, described in [frontend-design.md](frontend-design.md).
 
 ## Setup API endpoints
 
