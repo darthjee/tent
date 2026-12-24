@@ -104,3 +104,4 @@ Rules:
 
 | Spec | Summary | Status |
 | --- | --- | --- |
+| [First-run configuration flow for Tent](specs/first-run-configuration-flow-for-tent/specs.md) | Setup wizard and backend API that guide Tent's first-run configuration, with lock-in protection once set. | Drafting |
