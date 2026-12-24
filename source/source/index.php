@@ -1,7 +1,11 @@
 <?php
 
+use Tent\Configuration;
 use Tent\Models\Request;
 use Tent\Models\Response;
+use Tent\RequestHandlers\SetupConfigureRequestHandler;
+use Tent\RequestHandlers\SetupStatusRequestHandler;
+use Tent\Service\ConfigurationLoader;
 use Tent\Service\OutputGuard;
 use Tent\Service\RequestProcessor;
 use Tent\Service\ResponseSender;
@@ -29,9 +33,39 @@ function send_response(Response $response)
 // No try/finally on purpose: on failure the guard's buffer must stay open, so
 // that PHP's "Uncaught ..." message and anything an operator's handler prints
 // are dropped, and the guard's shutdown handler answers a 500.
-$configFile = __DIR__ . '/configuration/configure.php';
+$configurationDir = __DIR__ . '/configuration';
+$configFile = $configurationDir . '/configure.php';
+$configurationJsonFile = $configurationDir . '/configuration.json';
+
 if (file_exists($configFile)) {
+    // Legacy path, untouched: a pre-existing install from before the
+    // first-run configuration epic.
     require_once $configFile;
+} elseif (file_exists($configurationJsonFile)) {
+    ConfigurationLoader::loadFromFile($configurationJsonFile);
+} else {
+    // Unconfigured: register only the setup-only rules (no proxied routes).
+    // They can never collide with a proxied route once configured, since
+    // this branch only runs while neither configuration file exists, and
+    // they disappear entirely afterwards.
+    Configuration::buildRule([
+        'handler' => [
+            'class' => SetupStatusRequestHandler::class,
+            'configurationDir' => $configurationDir,
+        ],
+        'matchers' => [
+            ['method' => 'GET', 'uri' => '/api/setup/status', 'type' => 'exact'],
+        ],
+    ]);
+    Configuration::buildRule([
+        'handler' => [
+            'class' => SetupConfigureRequestHandler::class,
+            'configurationDir' => $configurationDir,
+        ],
+        'matchers' => [
+            ['method' => 'POST', 'uri' => '/api/setup/configure', 'type' => 'exact'],
+        ],
+    ]);
 }
 
 $request = new Request();
