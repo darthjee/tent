@@ -208,6 +208,67 @@ function isFieldMissing(field, value) {
 }
 
 /**
+ * Tells whether a raw value is blank, or converts into an empty list or map.
+ *
+ * @param {Object} field - A field definition from `MIDDLEWARE_FIELDS`.
+ * @param {string} raw   - The raw value entered for this field.
+ * @returns {boolean} True when nothing was effectively entered.
+ */
+function isRawValueEmpty(field, raw) {
+  if (!raw || raw.trim() === '') {
+    return true;
+  }
+
+  if (field.kind === 'list') {
+    return parseList(raw).length === 0;
+  }
+
+  return field.kind === 'map' && Object.keys(parseMap(raw)).length === 0;
+}
+
+/**
+ * Validates one middleware field's raw string value. The raw string is
+ * checked, not the converted value, since `Number('')` is `0`.
+ *
+ * @param {Object} field - A field definition from `MIDDLEWARE_FIELDS`.
+ * @param {string} raw   - The raw value entered for this field.
+ * @returns {string|null} The error message, or null when the value is valid.
+ */
+function fieldError(field, raw) {
+  if (field.kind === 'select') {
+    return field.options.includes(effectiveRawValue(field, raw))
+      ? null
+      : `${field.label} must be one of: ${field.options.join(', ')}.`;
+  }
+
+  if (isRawValueEmpty(field, raw)) {
+    return field.required ? `${field.label} is required.` : null;
+  }
+
+  return field.kind === 'number' && !/^\d+$/.test(raw.trim())
+    ? `${field.label} must be a non-negative integer.`
+    : null;
+}
+
+/**
+ * Validates the raw form values of one middleware.
+ *
+ * @param {string}                type   - One of `MIDDLEWARE_TYPES`.
+ * @param {Object<string,string>} values - Raw string values keyed by field name.
+ * @returns {Object<string,string>} Error messages keyed by field name, empty when valid.
+ */
+function middlewareErrors(type, values) {
+  const errors = {};
+  (MIDDLEWARE_FIELDS[type] || []).forEach((field) => {
+    const error = fieldError(field, values[field.name]);
+    if (error) {
+      errors[field.name] = error;
+    }
+  });
+  return errors;
+}
+
+/**
  * Builds a handler object from the wizard's handler type and value.
  *
  * @param {'proxy'|'static'} type  - The selected handler type.
@@ -301,6 +362,7 @@ export {
   middlewareShortName,
   middlewareToFormValues,
   isFieldMissing,
+  middlewareErrors,
   buildHandler,
   buildMatcher,
   buildMiddleware,
