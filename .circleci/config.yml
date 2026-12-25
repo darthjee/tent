@@ -206,6 +206,14 @@ jobs:
           name: Check JS Lint
           command: npm run lint
 
+  wizard_fixture_check:
+    executor: tent-base
+    steps:
+      - checkout
+      - run:
+          name: Compare wizard rules fixtures
+          command: diff source/tests/fixtures/setup/wizard_rules.json frontend/spec/fixtures/wizard_rules.json
+
   coverage_finalize:
     executor: tent-base
     steps:
@@ -322,7 +330,7 @@ release_filters: &release_filters
     ignore: /.*/
 
 all_checks: &all_checks
-  [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks]
+  [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks, wizard_fixture_check]
 
 workflows:
   test-and-release:
@@ -342,6 +350,8 @@ workflows:
       - frontend_test:
           filters: *all_tags
       - frontend_checks:
+          filters: *all_tags
+      - wizard_fixture_check:
           filters: *all_tags
       - coverage_finalize:
           requires: [unit_test, dev_api_test, dev_frontend_test]
@@ -417,13 +427,13 @@ workflows:
           name: release-digest-tent-test-linux
           target: tent-test
           arch: amd64
-          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks, release-merge-base]
+          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks, wizard_fixture_check, release-merge-base]
           filters: *release_filters
       - release-digest:
           name: release-digest-tent-test-macos
           target: tent-test
           arch: arm64
-          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks, release-merge-base]
+          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks, wizard_fixture_check, release-merge-base]
           filters: *release_filters
       - release-merge:
           name: release-merge-tent-test
