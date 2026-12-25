@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { SetupClient } from '../clients/SetupClient';
+import { resolveSetupView } from '../lib/setupStatusView';
 import Wizard from './Wizard';
 
 const client = new SetupClient();
@@ -22,11 +23,13 @@ export default function App() {
     retry: false,
   });
 
-  if (isLoading) {
+  const view = resolveSetupView({ isLoading, isError, data });
+
+  if (view === 'loading' || view === 'configured') {
     return null;
   }
 
-  if (isError) {
+  if (view === 'error') {
     return (
       <div className="container mt-4">
         <div className="alert alert-danger" role="alert">
@@ -34,10 +37,6 @@ export default function App() {
         </div>
       </div>
     );
-  }
-
-  if (data?.configured) {
-    return <></>;
   }
 
   return <Wizard />;

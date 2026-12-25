@@ -1,4 +1,4 @@
-import { MATCHER_TYPES, MIDDLEWARE_FIELDS, isFieldMissing } from '../components/ruleBuilder';
+import { MATCHER_TYPES, MIDDLEWARE_FIELDS, isFieldMissing } from '../components/ruleBuilder.js';
 
 /**
  * Client-side structural analysis pass over the wizard's in-memory
