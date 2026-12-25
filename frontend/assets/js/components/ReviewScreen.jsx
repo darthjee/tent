@@ -5,6 +5,7 @@ import {
   isAlreadyConfiguredError,
   groupWarningsByRule,
   resolveInvalidConfigurationError,
+  resolveErrorDetails,
   isSubmitDisabled,
 } from '../lib/reviewScreenHelpers';
 
@@ -22,6 +23,18 @@ function RuleReview({ rule, ruleIndex, warnings }) {
               Rule #{ruleIndex + 1}: {message}
             </li>
           ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function SubmissionError({ message, details }) {
+  return (
+    <div className="alert alert-danger" role="alert">
+      {details.length === 0 ? message : (
+        <ul className="list-unstyled mb-0">
+          {details.map((line, index) => <li key={index}>{line}</li>)}
         </ul>
       )}
     </div>
@@ -46,6 +59,7 @@ export default function ReviewScreen({ rules, onBack, onAlreadyConfigured }) {
 
   const warningsByRule = groupWarningsByRule(analyzeRules(rules));
   const invalidConfigurationError = resolveInvalidConfigurationError(mutation);
+  const errorDetails = resolveErrorDetails(mutation);
   const submitDisabled = isSubmitDisabled(rules, mutation);
 
   return (
@@ -64,9 +78,7 @@ export default function ReviewScreen({ rules, onBack, onAlreadyConfigured }) {
       ))}
 
       {invalidConfigurationError && (
-        <div className="alert alert-danger" role="alert">
-          {invalidConfigurationError}
-        </div>
+        <SubmissionError message={invalidConfigurationError} details={errorDetails} />
       )}
 
       {mutation.isSuccess && (

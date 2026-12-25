@@ -66,7 +66,7 @@ Before the lock is claimed, both setup endpoints require no authentication — t
 
 The actual race decision point is claiming the lock marker, not the configuration write:
 
-1. `SetupConfigureRequestHandler` validates the request body first, before touching the lock. A malformed body (missing/invalid fields) returns `400 {"error": "invalid_configuration", ...}` and never attempts to claim the lock.
+1. `SetupConfigureRequestHandler` validates the request body first, before touching the lock. A malformed body (missing/invalid fields) returns `400 {"error": "invalid_configuration", ...}` and never attempts to claim the lock. A well-formed body then has every rule (handler, middlewares and matchers) built by `Tent\Service\RuleBuildValidator`, without registering it. If any rule cannot be built, the response is the same `400` with `details: [{"rule": <zero-based index>, "message": <string>}]`, one entry per failing rule. Only `InvalidArgumentException` messages are exposed; see [issue #422](https://github.com/darthjee/tent/issues/422).
 2. It then attempts `fopen($lockMarkerPath, 'x')` (`O_CREAT|O_EXCL`) — atomic at the filesystem level, no `flock()` needed.
    - **Losing the race** (the call fails because the file already exists): return `409 {"error": "already_configured"}` without touching `configuration.json` at all.
    - **Marker not writable** (the call fails and the marker does not exist): return `500 {"error": "configuration_not_writable"}`.
