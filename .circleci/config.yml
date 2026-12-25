@@ -35,7 +35,11 @@ commands:
       - checkout
       - run:
           name: Remove other folders
-          command: rm -rf source
+          command: |
+            rm -rf source
+            if [ "<< parameters.folder >>" != "frontend" ]; then
+              rm -rf frontend
+            fi
       - run:
           name: Set folder
           command: mv << parameters.folder >>/* ./; rm -rf dev;
