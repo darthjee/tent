@@ -4,8 +4,8 @@
  * [...], "middlewares": [...]}`), without any React or DOM dependency so
  * they can be unit tested directly.
  *
- * Only the built-in middleware types named in the issue are exposed — the
- * generic `class` escape hatch is never built here.
+ * Only the built-in middleware types named in the issue are exposed: each is
+ * written with its `class`, and arbitrary custom classes are never built here.
  */
 
 /**
@@ -14,6 +14,12 @@
  * it takes a `pattern` instead of `uri`, breaking that generic shape.
  */
 const MATCHER_TYPES = ['exact', 'begins_with', 'ends_with'];
+
+/**
+ * PHP namespace of the built-in middlewares, as expected by the backend in a
+ * middleware's `class` attribute.
+ */
+const MIDDLEWARE_NAMESPACE = 'Tent\\Middlewares\\';
 
 /**
  * Field definitions for each built-in middleware type, used both to render
@@ -137,19 +143,35 @@ function fieldValueToRaw(field, value) {
 }
 
 /**
+ * Returns the short name of a built middleware, stripping the built-in
+ * namespace from its `class`. Any other class is returned unchanged.
+ *
+ * @param {Object} middleware - A built middleware configuration (includes `class`).
+ * @returns {string} The short name, e.g. `SetPathMiddleware`.
+ */
+function middlewareShortName(middleware) {
+  const className = middleware.class || '';
+
+  return className.startsWith(MIDDLEWARE_NAMESPACE)
+    ? className.slice(MIDDLEWARE_NAMESPACE.length)
+    : className;
+}
+
+/**
  * Converts a built middleware configuration object back into the
  * `{type, values}` shape the form uses, for editing an already-added rule.
  *
- * @param {Object} middleware - A built middleware configuration (includes `type`).
+ * @param {Object} middleware - A built middleware configuration (includes `class`).
  * @returns {{type: string, values: Object<string,string>}}
  */
 function middlewareToFormValues(middleware) {
-  const fields = MIDDLEWARE_FIELDS[middleware.type] || [];
+  const type = middlewareShortName(middleware);
+  const fields = MIDDLEWARE_FIELDS[type] || [];
   const values = {};
   fields.forEach((field) => {
     values[field.name] = fieldValueToRaw(field, middleware[field.name]);
   });
-  return { type: middleware.type, values };
+  return { type, values };
 }
 
 /**
@@ -195,18 +217,40 @@ function buildMatcher(matcher) {
 }
 
 /**
+ * Tells whether a field should be left out of the built middleware: only
+ * optional fields are omitted, when blank or converted into an empty list.
+ *
+ * @param {Object} field - A field definition from `MIDDLEWARE_FIELDS`.
+ * @param {string} raw   - The raw value entered for this field.
+ * @returns {boolean} True when the field must be omitted.
+ */
+function isBlankOptionalField(field, raw) {
+  if (field.required) {
+    return false;
+  }
+
+  if (!raw || raw.trim() === '') {
+    return true;
+  }
+
+  return field.kind === 'list' && parseList(raw).length === 0;
+}
+
+/**
  * Builds a middleware configuration object from its type and raw field values.
  *
  * @param {string}               type   - One of `MIDDLEWARE_TYPES`.
  * @param {Object<string,string>} values - Raw string values keyed by field name.
- * @returns {Object} The middleware configuration, including its `type`.
+ * @returns {Object} The middleware configuration, including its `class`.
  */
 function buildMiddleware(type, values) {
   const fields = MIDDLEWARE_FIELDS[type] || [];
-  const built = { type };
-  fields.forEach((field) => {
-    built[field.name] = convertFieldValue(field, values[field.name]);
-  });
+  const built = { class: `${MIDDLEWARE_NAMESPACE}${type}` };
+  fields
+    .filter((field) => !isBlankOptionalField(field, values[field.name]))
+    .forEach((field) => {
+      built[field.name] = convertFieldValue(field, values[field.name]);
+    });
   return built;
 }
 
@@ -241,6 +285,7 @@ export {
   parseMap,
   convertFieldValue,
   fieldValueToRaw,
+  middlewareShortName,
   middlewareToFormValues,
   isFieldMissing,
   buildHandler,
