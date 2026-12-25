@@ -5,7 +5,11 @@ namespace Tent\Tests\Service;
 require_once __DIR__ . '/../../../support/loader.php';
 
 use PHPUnit\Framework\TestCase;
+use Tent\Log\Logger;
+use Tent\Log\NullLoggerInstance;
 use Tent\Service\ConfigurationLock;
+use Tent\Tests\Support\Log\CapturingLoggerInstance;
+use Tent\Tests\Support\Service\ReadOnlyConfigurationStream;
 use Tent\Tests\Support\Utils\FileSystemUtils;
 
 class ConfigurationLockTest extends TestCase
@@ -80,6 +84,24 @@ class ConfigurationLockTest extends TestCase
         $secondWriteTime = filemtime($this->configurationDir . '/.configured');
 
         $this->assertSame($firstWriteTime, $secondWriteTime);
+    }
+
+    public function testFailedBackfillStillReportsConfiguredAndLogsOnlyAtDebugLevel(): void
+    {
+        $logger = new CapturingLoggerInstance();
+        Logger::setInstance($logger);
+        stream_wrapper_register('readonlyconfig', ReadOnlyConfigurationStream::class);
+
+        try {
+            $lock = new ConfigurationLock('readonlyconfig://configuration');
+
+            $this->assertTrue($lock->isConfigured());
+            $this->assertFalse(file_exists($lock->lockMarkerPath()));
+            $this->assertSame(['debug'], array_column($logger->lines, 0));
+        } finally {
+            stream_wrapper_unregister('readonlyconfig');
+            Logger::setInstance(new NullLoggerInstance());
+        }
     }
 
     public function testLockMarkerPathIsInsideConfigurationDir(): void

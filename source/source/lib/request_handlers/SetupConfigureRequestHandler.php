@@ -22,11 +22,17 @@ use Tent\Utils\FileUtils;
  *      - Losing the race (the file already exists): returns
  *        `409 {"error": "already_configured"}` without touching
  *        `configuration.json` at all.
+ *      - The marker cannot be created (it does not exist either): returns
+ *        `500 {"error": "configuration_not_writable"}`.
  *      - Winning the race: `configuration.json` is written via
  *        write-to-temp-file-then-rename() (atomic replace, see
  *        {@see FileUtils::writeAtomically()}), and only after that succeeds,
  *        the lock marker file's JSON body is finalized (`configuredAt` /
  *        `method: "setup-wizard"`) and `200 {"configured": true}` is returned.
+ *        When `configuration.json` cannot be written, the marker is removed,
+ *        so setup stays open, and the same `500` is returned. A failure to
+ *        finalize the marker body is ignored: its presence alone is
+ *        authoritative.
  *
  * Registered via the `'class'` handler escape hatch, only in the unconfigured
  * branch of `index.php`'s bootstrap, so it can never collide with a proxied
@@ -97,13 +103,19 @@ final class SetupConfigureRequestHandler extends RequestHandler
             return $this->jsonResponse($request, 400, ['error' => 'invalid_configuration']);
         }
 
-        $lockHandle = @fopen($this->lock->lockMarkerPath(), 'x');
+        $lockMarkerPath = $this->lock->lockMarkerPath();
+        $lockHandle = @fopen($lockMarkerPath, 'x');
         if ($lockHandle === false) {
-            return $this->jsonResponse($request, 409, ['error' => 'already_configured']);
+            return file_exists($lockMarkerPath)
+                ? $this->jsonResponse($request, 409, ['error' => 'already_configured'])
+                : $this->notWritableResponse($request);
         }
         fclose($lockHandle);
 
-        FileUtils::writeAtomically($this->configurationFilePath, (string) json_encode($decoded));
+        if (!FileUtils::writeAtomically($this->configurationFilePath, (string) json_encode($decoded))) {
+            @unlink($lockMarkerPath);
+            return $this->notWritableResponse($request);
+        }
         $this->finalizeLockMarker();
 
         return $this->jsonResponse($request, 200, ['configured' => true]);
@@ -165,6 +177,17 @@ final class SetupConfigureRequestHandler extends RequestHandler
         ]);
 
         FileUtils::writeAtomically($this->lock->lockMarkerPath(), (string) $body);
+    }
+
+    /**
+     * Builds the response of a setup which could not be saved.
+     *
+     * @param RequestInterface $request The incoming HTTP request.
+     * @return Response
+     */
+    private function notWritableResponse(RequestInterface $request): Response
+    {
+        return $this->jsonResponse($request, 500, ['error' => 'configuration_not_writable']);
     }
 
     /**

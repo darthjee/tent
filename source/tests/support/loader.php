@@ -14,3 +14,4 @@ require_once __DIR__ . '/middlewares/DummyResponseMiddleware.php';
 require_once __DIR__ . '/middlewares/QuickResponseMiddleware.php';
 require_once __DIR__ . '/middlewares/SkipCacheMiddleware.php';
 require_once __DIR__ . '/cache/DummyRequestHasher.php';
+require_once __DIR__ . '/service/ReadOnlyConfigurationStream.php';

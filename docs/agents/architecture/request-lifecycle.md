@@ -6,7 +6,7 @@ The order of the entry point is part of the response contract:
 
 1. `require_once` of `lib/service/ServerErrorResponder.php` and `lib/service/OutputGuard.php`, then `OutputGuard::fromEnvironment()` and `start()`, before anything else can print. `start()` also registers the guard's shutdown handler.
 2. `require_once` of `loader.php`.
-3. `configuration/configure.php` (when present) and `RequestProcessor::handleRequest()`.
+3. `ConfigurationLock::isConfigured()` on every request (it backfills the `configuration/.configured` marker of a legacy install), then the configuration bootstrap and `RequestProcessor::handleRequest()`. The bootstrap takes the first matching branch: `configuration/configure.php` exists, require it; `configuration/configuration.json` exists, load it; not configured, register the setup rules; otherwise (marker without configuration) register nothing and log a `warn` line saying that deleting `.configured` reopens setup.
 4. `OutputGuard::discard()`, which drops stray output and marks the request as completed, then `send_response()` (`ResponseSender::send()`).
 
 There is **no `try`/`finally`, on purpose**. `discard()` runs on the success path only. On any failure the guard's buffer stays open until shutdown, so PHP's `Fatal error: Uncaught …` message, or anything an operator's exception handler prints, is dropped, and the shutdown handler answers the request. A `finally` closing the buffer would let that text reach the client, and removing the shutdown handler would turn an exception into an empty 200 wherever `display_errors` is on.

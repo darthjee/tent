@@ -51,6 +51,14 @@ Example test command:
 curl http://localhost:8080/persons
 ```
 
+## Setup Wizard
+
+When `configuration/` holds neither `configure.php` nor `configuration.json`, and no `.configured` marker, Tent serves a setup wizard on `/`. It requires no authentication, so do not expose an unconfigured instance to untrusted networks.
+
+- A mounted `configuration/` must be writable by UID 1000 (the user the container runs as), otherwise setup cannot be saved (`configuration_not_writable`).
+- Once configured, Tent writes a `.configured` marker in `configuration/` (existing `configure.php` installs get it on their first request) and setup stays closed.
+- To run setup again, delete `.configured` along with the configuration file (`configuration.json` or `configure.php`).
+
 ## Configuration
 
 Configuration is done via PHP files placed in `/var/www/html/configuration/`. Each file can define one or more rules using the `Tent\\Configuration::buildRule` method. Example files:
