@@ -66,6 +66,14 @@ WORKDIR /var/www/html
 
 COPY source/ /var/www/html/
 
+# The setup wizard writes configuration.json and the .configured lock marker
+# as app, so that directory (only) has to be owned by it; the rest of the code
+# stays owned by root. An explicit chown, since COPY --chown does not change
+# the owner of an existing directory.
+USER root
+RUN chown app:app /var/www/html/configuration
+USER app
+
 # The setup wizard's built assets, served by Tent's setup-only static rules
 # while unconfigured (source/source/static/setup/ at runtime, see
 # source/source/index.php).
