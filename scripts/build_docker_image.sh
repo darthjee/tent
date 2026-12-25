@@ -596,7 +596,8 @@ PHP
   echo "Error-log check OK (safe matches stock without the referer suffix)"
 
   run_error_log_case "$ref" -e EXPECT=dropin \
-    -v "${tmp_dir}/tent.d:/etc/apache2/tent.d:ro"
+    -v "${tmp_dir}/tent.d:/etc/apache2/tent.d:ro" \
+    -v "${tmp_dir}/configuration/configure.php:/var/www/html/configuration/configure.php:ro"
   run_error_log_case "$ref" -e EXPECT=invalid -e TENT_ERROR_LOG_FORMAT=bogus
   run_error_log_case "$ref" -e EXPECT=order
 )
