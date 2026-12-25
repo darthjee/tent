@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import RuleForm from './RuleForm';
 import ReviewScreen from './ReviewScreen';
+import AlreadyConfiguredScreen from './AlreadyConfiguredScreen';
 
 /**
  * Holds the wizard's single in-memory configuration state, shaped exactly
@@ -26,13 +27,7 @@ export default function Wizard() {
   };
 
   if (step === 'already-configured') {
-    return (
-      <div className="container mt-4">
-        <div className="alert alert-warning" role="alert">
-          Tent has already been configured.
-        </div>
-      </div>
-    );
+    return <AlreadyConfiguredScreen />;
   }
 
   if (step === 'review') {

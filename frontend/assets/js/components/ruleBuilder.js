@@ -153,6 +153,27 @@ function middlewareToFormValues(middleware) {
 }
 
 /**
+ * Tells whether an already-built middleware field value is missing/malformed
+ * for its `kind`, used by the review screen's analysis pass.
+ *
+ * @param {Object} field - A field definition from `MIDDLEWARE_FIELDS`.
+ * @param {*}      value - The built value to check.
+ * @returns {boolean} True when the value does not satisfy its field kind.
+ */
+function isFieldMissing(field, value) {
+  switch (field.kind) {
+    case 'number':
+      return typeof value !== 'number' || Number.isNaN(value);
+    case 'list':
+      return !Array.isArray(value) || value.length === 0;
+    case 'map':
+      return typeof value !== 'object' || value === null || Object.keys(value).length === 0;
+    default:
+      return typeof value !== 'string' || value.trim() === '';
+  }
+}
+
+/**
  * Builds a handler object from the wizard's handler type and value.
  *
  * @param {'proxy'|'static'} type  - The selected handler type.
@@ -221,6 +242,7 @@ export {
   convertFieldValue,
   fieldValueToRaw,
   middlewareToFormValues,
+  isFieldMissing,
   buildHandler,
   buildMatcher,
   buildMiddleware,
