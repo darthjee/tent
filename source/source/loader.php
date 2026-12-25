@@ -84,6 +84,7 @@ require_once __DIR__ . '/lib/service/BackgroundRefresher.php';
 require_once __DIR__ . '/lib/service/ResponseSender.php';
 require_once __DIR__ . '/lib/service/ConfigurationLock.php';
 require_once __DIR__ . '/lib/service/ConfigurationLoader.php';
+require_once __DIR__ . '/lib/service/RuleBuildValidator.php';
 require_once __DIR__ . '/lib/request_handlers/SetupStatusRequestHandler.php';
 require_once __DIR__ . '/lib/request_handlers/SetupConfigureRequestHandler.php';
 require_once __DIR__ . '/lib/middlewares/CacheStalenessMiddleware.php';
