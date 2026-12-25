@@ -4,6 +4,7 @@ import {
   MIDDLEWARE_FIELDS,
   MIDDLEWARE_TYPES,
   buildRule,
+  effectiveRawValue,
   middlewareToFormValues,
 } from './ruleBuilder';
 
@@ -259,13 +260,11 @@ function MiddlewareFields({ middlewares, onAdd, onTypeChange, onFieldChange, onR
             </button>
           </div>
           {(MIDDLEWARE_FIELDS[middleware.type] || []).map((field) => (
-            <input
+            <MiddlewareInput
               key={field.name}
-              type="text"
-              className="form-control mb-2"
-              placeholder={field.label}
-              value={middleware.values[field.name] || ''}
-              onChange={(event) => onFieldChange(index, field.name, event.target.value)}
+              field={field}
+              value={middleware.values[field.name]}
+              onChange={(value) => onFieldChange(index, field.name, value)}
             />
           ))}
         </div>
@@ -274,5 +273,30 @@ function MiddlewareFields({ middlewares, onAdd, onTypeChange, onFieldChange, onR
         Add middleware
       </button>
     </div>
+  );
+}
+
+function MiddlewareInput({ field, value, onChange }) {
+  if (field.kind === 'select') {
+    return (
+      <select
+        className="form-select mb-2"
+        aria-label={field.label}
+        value={effectiveRawValue(field, value)}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {field.options.map((option) => <option key={option} value={option}>{option}</option>)}
+      </select>
+    );
+  }
+
+  return (
+    <input
+      type="text"
+      className="form-control mb-2"
+      placeholder={field.label}
+      value={value || ''}
+      onChange={(event) => onChange(event.target.value)}
+    />
   );
 }

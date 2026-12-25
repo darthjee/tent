@@ -64,6 +64,23 @@ describe('ruleBuilder', function() {
     });
   });
 
+  describe('buildMiddleware with a select field', function() {
+    ['', undefined].forEach((raw) => {
+      it(`should use the first option for ${JSON.stringify(raw)}`, function() {
+        const middleware = buildMiddleware('FilterQueryParamsMiddleware', { mode: raw });
+
+        expect(middleware.mode).toEqual('allow');
+      });
+    });
+
+    it('should keep an existing value on edit', function() {
+      const built = buildMiddleware('FilterQueryParamsMiddleware', { mode: 'deny' });
+      const { type, values } = middlewareToFormValues(built);
+
+      expect(buildMiddleware(type, values).mode).toEqual('deny');
+    });
+  });
+
   describe('middlewareShortName', function() {
     it('should return a class outside the built-in namespace unchanged', function() {
       expect(middlewareShortName({ class: 'App\\CustomMiddleware' })).toEqual('App\\CustomMiddleware');

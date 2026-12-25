@@ -96,6 +96,18 @@ function parseMap(raw) {
 }
 
 /**
+ * Returns the raw value a field effectively holds: an unset `select` field
+ * holds its first option, which is the one shown as selected.
+ *
+ * @param {Object} field - A field definition from `MIDDLEWARE_FIELDS`.
+ * @param {string} raw   - The raw value entered for this field.
+ * @returns {string} The effective raw value.
+ */
+function effectiveRawValue(field, raw) {
+  return field.kind === 'select' ? raw || field.options[0] : raw;
+}
+
+/**
  * Converts one middleware field's raw string value per its `kind`.
  *
  * @param {Object} field - A field definition from `MIDDLEWARE_FIELDS`.
@@ -249,7 +261,7 @@ function buildMiddleware(type, values) {
   fields
     .filter((field) => !isBlankOptionalField(field, values[field.name]))
     .forEach((field) => {
-      built[field.name] = convertFieldValue(field, values[field.name]);
+      built[field.name] = convertFieldValue(field, effectiveRawValue(field, values[field.name]));
     });
   return built;
 }
@@ -283,6 +295,7 @@ export {
   MIDDLEWARE_TYPES,
   parseList,
   parseMap,
+  effectiveRawValue,
   convertFieldValue,
   fieldValueToRaw,
   middlewareShortName,
