@@ -18,6 +18,8 @@ A new `Tent\Service\ConfigurationLock` decides, on every request, whether Tent i
 
 3. **Neither found**: genuinely unconfigured.
 
+A failed backfill write (e.g. a read-only configuration mount) never fails the request: the install is still treated as configured, the write is retried on the next request, and the failure is logged at `debug` level only.
+
 ## Path correctness
 
 Detection, the lock marker, and the new configuration file all live in `source/configuration/`, the same directory `source/source/index.php` already derives its legacy config path from:
@@ -42,11 +44,12 @@ Each entry in `rules` is exactly the params array `Tent\Configuration::buildRule
 
 New class `Tent\Service\ConfigurationLoader::loadFromFile(string $path): void` — a thin `json_decode` followed by a loop that calls `Configuration::buildRule()` once per entry in `rules`. Malformed JSON (fails to decode, or decodes to something other than `{"rules": [...]}`) throws a new `Tent\Exceptions\InvalidConfigurationException` (alongside the existing `Tent\Exceptions\InvalidFilePathException`/`FileNotFoundException` in `source/source/lib/exceptions/`).
 
-`source/source/index.php`'s bootstrap, replacing its current unconditional `configure.php` check, branches in order:
+`source/source/index.php`'s bootstrap, replacing its current unconditional `configure.php` check, first calls `ConfigurationLock::isConfigured()` (on every request, so that the backfill happens) and then branches in order:
 
 1. `configure.php` exists → `require_once` it (legacy path, untouched).
 2. Else `configuration.json` exists → load it via `ConfigurationLoader::loadFromFile()`.
-3. Else unconfigured → register only the setup-only rules (no proxied routes): the two API rules below, plus the rules serving the wizard's static assets, described in [frontend-design.md](frontend-design.md).
+3. Else, if the lock says unconfigured → register only the setup-only rules (no proxied routes): the two API rules below, plus the rules serving the wizard's static assets, described in [frontend-design.md](frontend-design.md).
+4. Else (marker without configuration: `.configured` exists but neither configuration file does) → register no rule. Every request gets the normal `404`, the setup routes are not registered, and a warning is logged saying that deleting `.configured` reopens setup. Like the crash-mid-write case below, it is safe and needs an operator.
 
 ## Setup API endpoints
 
@@ -66,6 +69,7 @@ The actual race decision point is claiming the lock marker, not the configuratio
 1. `SetupConfigureRequestHandler` validates the request body first, before touching the lock. A malformed body (missing/invalid fields) returns `400 {"error": "invalid_configuration", ...}` and never attempts to claim the lock.
 2. It then attempts `fopen($lockMarkerPath, 'x')` (`O_CREAT|O_EXCL`) — atomic at the filesystem level, no `flock()` needed.
    - **Losing the race** (the call fails because the file already exists): return `409 {"error": "already_configured"}` without touching `configuration.json` at all.
-   - **Winning the race**: write `configuration.json` via write-to-temp-file-then-`rename()` (atomic replace), and only *after* that succeeds, finalize the lock marker file's JSON body (`configuredAt`/`method: "setup-wizard"`) and return success.
+   - **Marker not writable** (the call fails and the marker does not exist): return `500 {"error": "configuration_not_writable"}`.
+   - **Winning the race**: write `configuration.json` via write-to-temp-file-then-`rename()` (atomic replace), and only *after* that succeeds, finalize the lock marker file's JSON body (`configuredAt`/`method: "setup-wizard"`) and return success. If writing `configuration.json` fails, remove the claimed marker, so setup stays open for a retry, and return the same `500`. A failure to finalize the marker body afterwards still returns success, since the marker's presence alone is authoritative.
 
 **Crash-mid-write edge case**: if the process dies after claiming the lock (the `.configured` file exists, even empty) but before finishing the `configuration.json` write, the install looks "configured" to `ConfigurationLock` but serves nothing useful until an operator manually deletes the marker to reopen setup. This is an accepted, documented failure mode — safe (never corrupted or partial `configuration.json`, since the write is atomic), not solved with two-phase commit, consistent with the epic's (#406) existing "no separate crash-recovery logic" stance.

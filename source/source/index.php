@@ -1,12 +1,14 @@
 <?php
 
 use Tent\Configuration;
+use Tent\Log\Logger;
 use Tent\Middlewares\SetPathMiddleware;
 use Tent\Models\Request;
 use Tent\Models\Response;
 use Tent\RequestHandlers\SetupConfigureRequestHandler;
 use Tent\RequestHandlers\SetupStatusRequestHandler;
 use Tent\Service\ConfigurationLoader;
+use Tent\Service\ConfigurationLock;
 use Tent\Service\OutputGuard;
 use Tent\Service\RequestProcessor;
 use Tent\Service\ResponseSender;
@@ -38,17 +40,22 @@ $configurationDir = __DIR__ . '/configuration';
 $configFile = $configurationDir . '/configure.php';
 $configurationJsonFile = $configurationDir . '/configuration.json';
 
+// Checked on every request, before the branches, so that existing installs get
+// the lock marker backfilled and setup stays closed once it is there.
+$configurationLock = new ConfigurationLock($configurationDir);
+$configured = $configurationLock->isConfigured();
+
 if (file_exists($configFile)) {
     // Legacy path, untouched: a pre-existing install from before the
     // first-run configuration epic.
     require_once $configFile;
 } elseif (file_exists($configurationJsonFile)) {
     ConfigurationLoader::loadFromFile($configurationJsonFile);
-} else {
+} elseif (!$configured) {
     // Unconfigured: register only the setup-only rules (no proxied routes).
     // They can never collide with a proxied route once configured, since
-    // this branch only runs while neither configuration file exists, and
-    // they disappear entirely afterwards.
+    // this branch only runs while neither configuration file nor the lock
+    // marker exists, and they disappear entirely afterwards.
     Configuration::buildRule([
         'handler' => [
             'class' => SetupStatusRequestHandler::class,
@@ -78,6 +85,13 @@ if (file_exists($configFile)) {
         'handler' => ['type' => 'static', 'location' => __DIR__ . '/static/setup'],
         'matchers' => [['method' => 'GET', 'uri' => '/', 'type' => 'begins_with']],
     ]);
+} else {
+    // Marked as configured with nothing to load: no rule at all, so that
+    // setup is not reopened without an operator's action.
+    Logger::warn(
+        'Tent is marked as configured but no configuration file was found; delete '
+        . $configurationLock->lockMarkerPath() . ' to reopen setup'
+    );
 }
 
 $request = new Request();

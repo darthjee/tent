@@ -16,6 +16,8 @@ The table shows how each service answers a normal request. `TENT_HARNESS_EMIT` i
 
 On the production services the PHP warning of a normal request must also reach stderr (once per request) and never stdout. `tent_harness` runs at `LOG_LEVEL=error`, which hides `warn` lines, so the absence of the `ResponseSender` line is really proven by `tent_harness_log`.
 
+One more production service, `tent_harness_setup`, is outside this matrix: it mounts no configuration and is described in [First-run setup](#first-run-setup).
+
 ## Failure paths
 
 `GET /__harness/fail/<trigger>` makes `SmokeOutputMiddleware` fire `<trigger>`, after the stray output of the same request, but only when the service lists it in `TENT_HARNESS_FAIL` (comma separated; unset or empty allows none). A trigger which is not allowed is proxied like any other request. No trigger lets the request reach the handler, and `fatal` and `oom` lower their own limit for that request only.
@@ -119,6 +121,23 @@ On the [partial responses](#partial-responses):
 
 `harness configuration not loaded or service not ready: <service>` means a readiness poll timed out. The following lines say whether the service never answered or answered something its mode does not allow. The latter is also how a regressed defence shows on `tent_harness_off` and the guarded services, since their readiness expectation depends on both layers.
 
+## First-run setup
+
+`tent_harness_setup` runs the production image with **no** configuration mount (`LOG_LEVEL=warn`, no harness middleware), so it starts unconfigured, and the setup API has to write into the image's own `configuration/` directory (see [issue #419](https://github.com/darthjee/tent/issues/419)). As `/status/204` is not proxied before setup, its readiness poll asks for `/api/setup/status` and accepts any HTTP response. The checks run once, in this order, each one relying on the state left by the previous one:
+
+| Step | Request | Asserted |
+|------|---------|----------|
+| before setup | `GET /api/setup/status` | `200` with `{"configured":false}`. |
+| before setup | `GET /json` | `404`: nothing is proxied. |
+| setup | `POST /api/setup/configure`, with one `default_proxy` rule to `http://httpbin` matching exactly `GET /json` | `200` with `{"configured":true}`. |
+| after setup | `GET /json` | Body, status and headers identical to upstream. |
+| after setup | `GET /api/setup/status` | `404`: the route is gone. |
+| after setup | `POST /api/setup/configure` | `404`: the route is gone. |
+
+The submitted rule leaves `/api/setup/*` unmatched on purpose, so that the `404` can only come from the setup routes being gone.
+
+The other services mount `harness/configuration/`, which holds a `configure.php`: the first request to one of them writes the `.configured` lock marker there (ignored by git), or, where the mount is not writable, logs a `debug` line on every request. No assertion depends on either.
+
 ## Header comparison
 
 Every upstream header must arrive with the same values in the same order, except `Date`, `Server`, `Connection`, `Keep-Alive`, `Transfer-Encoding` and `X-Powered-By`. One rewrite is expected: PHP appends `;charset=UTF-8` to a `text/*` `Content-Type` which declares no charset (`/robots.txt`), whatever the stray output.
@@ -186,6 +205,16 @@ The rows below cover the partial responses. Mounted variants follow the same pat
 | Mount an `OutputGuard.php` whose failure path reports the early close whenever the buffer is gone, whoever ended it, on `tent_harness_log` | Assertion `no early-close warning while the guard's buffer is in place`, on `flush-oom`. |
 | Mount an `OutputGuard.php` whose failure path reports the early close with the buffer still in place on `tent_harness_log` | The same assertion, on `flush-exception`. |
 | Mount an `OutputGuard.php` which also reports zero discarded bytes on `tent_harness_log` | Assertion `no discard warning after an out of memory error`, on `flush-oom`. |
+
+The rows below cover the first-run setup.
+
+| Mutation (override) | Expected failure |
+|---------------------|------------------|
+| Mount a directory holding a proxy-all `configure.php` on `tent_harness_setup`, at `/var/www/html/configuration` | `tent_harness_setup /api/setup/status before setup: status 200`. |
+| Mount an empty read-only directory on `tent_harness_setup`, at the same path | `tent_harness_setup /api/setup/configure setup: status 200` (`500` received). |
+| Mount an `index.php` which keeps registering the setup routes once configured on `tent_harness_setup` | Assertion `after setup: status 404`, on `/api/setup/status`. |
+
+An image whose `configuration/` is not owned by `app` must fail `setup: status 200` too: build a throwaway image from the verify tag which runs `chown root:root /var/www/html/configuration`, and run it as below.
 
 An image shipping harness code must fail `image no harness code`. Build a throwaway image from the verify tag which copies `SmokeOutputMiddleware.php` into `/var/www/html/configuration/`, tag it `darthjee/tent:<name>-verify-<arch>`, run `make ci-harness VERSION=<name> ARCH=<arch>` and remove it afterwards.
 

@@ -19,6 +19,11 @@
 # as they were sent: the trigger's head, an exact body, nothing appended, no leak,
 # and the guard's "headers already sent, response left as is" log line.
 #
+# It also completes the first-run setup on a production service which mounts no
+# configuration (tent_harness_setup): unconfigured, then configured through the
+# setup API, after which the submitted proxy rule works and the setup routes are
+# gone.
+#
 # Before any service starts, it also proves that the image under test ships no
 # harness code, and reads the body of the server error response from it (and from
 # the working tree, for the dev services).
@@ -60,6 +65,14 @@ COMPOSE=(docker compose -p "tent-harness-$$" --profile harness)
 UPSTREAM_SERVICE=harness_httpbin
 CLEAN_SERVICES="tent_harness tent_harness_log tent_harness_dev_guard"
 TENT_SERVICES="tent_harness tent_harness_log tent_harness_off tent_harness_dev_off tent_harness_dev_guard"
+# Unconfigured when it starts, so it takes no part in the matrix of TENT_SERVICES.
+SETUP_SERVICE=tent_harness_setup
+
+SETUP_STATUS_PATH='/api/setup/status'
+SETUP_CONFIGURE_PATH='/api/setup/configure'
+# One proxy rule, matching /json only: the setup paths stay unmatched, so they
+# answer 404 once the setup routes are gone.
+SETUP_CONFIGURATION='{"rules":[{"handler":{"type":"default_proxy","host":"http://httpbin:80","cache":false},"matchers":[{"method":"GET","uri":"/json","type":"exact"}]}]}'
 
 REQUEST_PATHS=(
   '/json'
@@ -135,6 +148,7 @@ CR=$'\r'
 TMP="$(mktemp -d)"
 SERVICE=""
 REQUEST_PATH=""
+REQUEST_METHOD=GET
 # Prepended to the check names: the purpose of a group of shared checks.
 CHECK_PREFIX=""
 RESPONSE=""
@@ -193,23 +207,36 @@ stdout_log() {
   docker logs "$(container_id "$1")" 2>/dev/null
 }
 
-# fetch <url> <out_prefix> [max_time]
-# Requests <url> through harness_client, writing <out_prefix>.headers (status
+# http_request <out_prefix> <max_time> <curl_args...>
+# Sends one request through harness_client, writing <out_prefix>.headers (status
 # line included) and <out_prefix>.body, both byte exact. Fails when there is no
-# HTTP response within <max_time> seconds (default: 30); curl's and Compose's
-# messages go to <out_prefix>.err.
-fetch() {
-  local url="$1" out="$2" max_time="${3:-30}" offset
+# HTTP response within <max_time> seconds; curl's and Compose's messages go to
+# <out_prefix>.err.
+http_request() {
+  local out="$1" max_time="$2" offset
+  shift 2
 
   rm -f "$out.raw" "$out.headers" "$out.body"
   "${COMPOSE[@]}" run --rm --no-deps -T harness_client \
-    curl -sS -i --max-time "$max_time" "$url" </dev/null >"$out.raw" 2>"$out.err" || return 1
+    curl -sS -i --max-time "$max_time" "$@" </dev/null >"$out.raw" 2>"$out.err" || return 1
 
   # Byte offset of the empty line closing the header block.
   offset="$(LC_ALL=C grep -a -b -m 1 "^${CR}\$" "$out.raw" | cut -d: -f1)" || return 1
 
   head -c "$((offset + 2))" "$out.raw" >"$out.headers"
   tail -c "+$((offset + 3))" "$out.raw" >"$out.body"
+}
+
+# fetch <url> <out_prefix> [max_time]
+# GET of <url>, with a default <max_time> of 30 seconds (see http_request).
+fetch() {
+  http_request "$2" "${3:-30}" "$1"
+}
+
+# post <url> <out_prefix> <json_body>
+# POST of <json_body> to <url> (see http_request).
+post() {
+  http_request "$2" 30 -H 'Content-Type: application/json' --data-binary "$3" "$1"
 }
 
 status_of() {
@@ -273,7 +300,7 @@ fail() {
     dev_service_note
     [[ -z "$detail" ]] || printf '%s\n' "$detail"
     if [[ -n "$REQUEST_PATH" ]]; then
-      echo "--- request: GET http://${SERVICE}${REQUEST_PATH}"
+      echo "--- request: ${REQUEST_METHOD} http://${SERVICE}${REQUEST_PATH}"
       echo "--- received headers"
       cat "${RESPONSE}.headers"
       echo "--- received body"
@@ -334,14 +361,20 @@ contains_warning() {
   [[ "$(status_of "$1")" == 200 ]] && grep -a -q -F -e "$STRAY_WARNING" "$1.body"
 }
 
-# wait_ready <service> <predicate> [hostname]
-# Polls /status/204 on <hostname> (default: <service>) until <predicate> accepts
-# the response.
+# Any HTTP response: an unconfigured service proxies nothing, so what it answers
+# is left to the setup checks, which name what differs.
+answers_http() {
+  [[ -n "$(status_of "$1")" ]]
+}
+
+# wait_ready <service> <predicate> [hostname] [path]
+# Polls <path> (default: /status/204) on <hostname> (default: <service>) until
+# <predicate> accepts the response.
 wait_ready() {
-  local service="$1" predicate="$2" host="${3:-$1}" out="$TMP/ready" deadline
+  local service="$1" predicate="$2" host="${3:-$1}" path="${4:-/status/204}" out="$TMP/ready" deadline
   deadline=$((SECONDS + READY_TIMEOUT))
 
-  until fetch "http://${host}/status/204" "$out" && "$predicate" "$out"; do
+  until fetch "http://${host}${path}" "$out" && "$predicate" "$out"; do
     if ((SECONDS >= deadline)); then
       {
         echo
@@ -1016,6 +1049,64 @@ check_refused_trigger() {
   pass "$check"
 }
 
+# --- First-run setup assertions ----------------------------------------------
+
+# expect_json_body <json>
+expect_json_body() {
+  printf '%s' "$1" >"$TMP/setup.expected"
+  expect_body "$TMP/setup.expected" "body is $1"
+}
+
+# post_service <json_body>
+post_service() {
+  RESPONSE="$TMP/response"
+  REQUEST_METHOD=POST
+  post "http://${SERVICE}${REQUEST_PATH}" "$RESPONSE" "$1" ||
+    fail "request answered" "$(cat "$RESPONSE.err")"
+}
+
+# check_setup <json_reference>
+# The first-run setup of an unconfigured production service, in order: each step
+# relies on the state left by the previous one.
+check_setup() {
+  local reference="$1"
+
+  SERVICE="$SETUP_SERVICE"
+
+  CHECK_PREFIX="before setup: "
+  REQUEST_PATH="$SETUP_STATUS_PATH"
+  request_service
+  expect_status 200
+  expect_json_body '{"configured":false}'
+
+  # Not proxied yet: what proxies it later is the submitted rule.
+  REQUEST_PATH="$HEALTH_PATH"
+  request_service
+  expect_status 404
+
+  CHECK_PREFIX="setup: "
+  REQUEST_PATH="$SETUP_CONFIGURE_PATH"
+  post_service "$SETUP_CONFIGURATION"
+  expect_status 200
+  expect_json_body '{"configured":true}'
+  REQUEST_METHOD=GET
+
+  CHECK_PREFIX="after setup: "
+  REQUEST_PATH="$HEALTH_PATH"
+  request_service
+  check_clean_response "$reference"
+
+  REQUEST_PATH="$SETUP_STATUS_PATH"
+  request_service
+  expect_status 404
+
+  REQUEST_PATH="$SETUP_CONFIGURE_PATH"
+  post_service "$SETUP_CONFIGURATION"
+  expect_status 404
+  REQUEST_METHOD=GET
+  CHECK_PREFIX=""
+}
+
 # --- Run ---------------------------------------------------------------------
 
 echo "Testing ${IMAGE}"
@@ -1037,7 +1128,7 @@ read_fixture "$SERVER_ERROR_DEV_BODY" /home/app/app/source/lib/service/ServerErr
 printf '%s\n' "$PARTIAL_BODY" >"$TMP/partial.stream.body"
 
 # shellcheck disable=SC2086 # the service list is split on purpose
-"${COMPOSE[@]}" up -d "$UPSTREAM_SERVICE" $TENT_SERVICES
+"${COMPOSE[@]}" up -d "$UPSTREAM_SERVICE" $TENT_SERVICES "$SETUP_SERVICE"
 
 # Pulls the client image, so that it does not count against a readiness timeout.
 "${COMPOSE[@]}" run --rm --no-deps -T harness_client curl --version </dev/null >/dev/null
@@ -1048,6 +1139,7 @@ wait_ready tent_harness_log answers_204
 wait_ready tent_harness_dev_guard answers_204
 wait_ready tent_harness_off starts_with_echo
 wait_ready tent_harness_dev_off contains_warning
+wait_ready "$SETUP_SERVICE" answers_http "$SETUP_SERVICE" "$SETUP_STATUS_PATH"
 
 for REQUEST_PATH in "${REQUEST_PATHS[@]}"; do
   reference="$TMP/reference"
@@ -1092,3 +1184,4 @@ for trigger in "${PARTIAL_TRIGGERS[@]}"; do
 done
 
 check_refused_trigger
+check_setup "$health_reference"

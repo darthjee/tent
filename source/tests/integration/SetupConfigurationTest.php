@@ -70,6 +70,28 @@ class SetupConfigurationTest extends TestCase
         $this->assertSame(404, $status['status']);
     }
 
+    public function testFirstRequestBackfillsTheMarkerAndSetupStaysClosed(): void
+    {
+        $this->server = new TentIntegrationServer();
+        $configurationDir = $this->server->configurationDir();
+
+        file_put_contents($configurationDir . '/marker', 'legacy-ok');
+        file_put_contents($configurationDir . '/configure.php', $this->ruleDefinition($configurationDir));
+
+        $this->server->start();
+
+        $this->assertSame(200, $this->server->get('/marker')['status']);
+
+        $marker = json_decode((string) file_get_contents($this->server->lockMarkerPath()), true);
+        $this->assertSame('backfill', $marker['method']);
+
+        unlink($configurationDir . '/configure.php');
+
+        $this->assertSame(404, $this->server->get('/api/setup/status')['status']);
+        $this->assertSame(404, $this->server->post('/api/setup/configure', $this->configureBody('a'))['status']);
+        $this->assertFileDoesNotExist($this->server->configurationJsonPath());
+    }
+
     public function testConfigurationJsonBootstrapsViaTheLoader(): void
     {
         $this->server = new TentIntegrationServer();

@@ -4,6 +4,10 @@ source/.phpdoc/
 
 source/source/static/
 source/source/configuration/configure.php
+source/source/configuration/configuration.json
+source/source/configuration/.configured
+docker_volumes/configuration/.configured
+harness/configuration/.configured
 source/complexity.html
 source/source/cache/
 

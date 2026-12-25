@@ -87,6 +87,33 @@ class SetupConfigureRequestHandlerTest extends TestCase
         $this->assertArrayHasKey('configuredAt', $marker);
     }
 
+    public function testReturns500WhenTheLockMarkerCannotBeCreated(): void
+    {
+        // A nonexistent directory also fails when the tests run as root.
+        $this->configurationDir .= '/missing';
+        $this->configurationFilePath = $this->configurationDir . '/configuration.json';
+
+        $response = $this->call($this->validBody());
+
+        $this->assertEquals(500, $response->httpCode());
+        $this->assertSame(['error' => 'configuration_not_writable'], json_decode($response->body(), true));
+        $this->assertDirectoryDoesNotExist($this->configurationDir);
+
+        $this->configurationDir = dirname($this->configurationDir);
+    }
+
+    public function testReturns500AndReleasesTheLockWhenTheConfigurationCannotBeWritten(): void
+    {
+        // A file cannot be renamed over a directory.
+        mkdir($this->configurationFilePath);
+
+        $response = $this->call($this->validBody());
+
+        $this->assertEquals(500, $response->httpCode());
+        $this->assertSame(['error' => 'configuration_not_writable'], json_decode($response->body(), true));
+        $this->assertFileDoesNotExist($this->lockMarkerPath);
+    }
+
     private function validBody(): string
     {
         return (string) json_encode([

@@ -2,6 +2,7 @@
 
 namespace Tent\Service;
 
+use Tent\Log\Logger;
 use Tent\Utils\FileUtils;
 
 /**
@@ -13,7 +14,8 @@ use Tent\Utils\FileUtils;
  *   2. The marker is absent, but the legacy `configure.php` exists and is
  *      non-empty (a pre-existing install from before the first-run
  *      configuration epic). Treated as already configured, and the lock
- *      marker is written automatically, once, with method "backfill".
+ *      marker is written automatically, once, with method "backfill". A
+ *      failed write is retried on the next call.
  *   3. Neither found: genuinely unconfigured.
  *
  * Both files are kept in the configuration directory given to the
@@ -105,6 +107,9 @@ final class ConfigurationLock
      * Writes the lock marker's JSON body, kept for observability only.
      *
      * @param string $method One of the METHOD_* constants.
+     * A failure is only logged at `debug` level, as read-only configuration
+     * mounts are supported and would otherwise flood the logs.
+     *
      * @return void
      */
     private function writeMarker(string $method): void
@@ -117,6 +122,8 @@ final class ConfigurationLock
             'method' => $method,
         ]);
 
-        FileUtils::writeAtomically($this->lockMarkerPath, (string) $body);
+        if (!FileUtils::writeAtomically($this->lockMarkerPath, (string) $body)) {
+            Logger::debug('Could not write the configuration lock marker ' . $this->lockMarkerPath);
+        }
     }
 }
