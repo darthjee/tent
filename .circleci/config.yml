@@ -21,7 +21,7 @@ commands:
       - checkout
       - run:
           name: Remove other folders
-          command: rm -rf dev
+          command: rm -rf dev frontend
       - run:
           name: Set folder
           command: mv source old; mv old/* ./; rm -rf old;
@@ -176,6 +176,32 @@ jobs:
           name: Check JS Lint
           command: npm run lint
 
+  frontend_test:
+    executor: node
+    steps:
+      - prepare_dev_folder:
+          folder: frontend
+      - run:
+          name: Yarn install
+          command: yarn install
+      - run:
+          name: Tests
+          command: npm run coverage
+      - upload_codacy_coverage:
+          report: coverage/lcov.info
+
+  frontend_checks:
+    executor: node
+    steps:
+      - prepare_dev_folder:
+          folder: frontend
+      - run:
+          name: Yarn install
+          command: yarn install
+      - run:
+          name: Check JS Lint
+          command: npm run lint
+
   coverage_finalize:
     executor: tent-base
     steps:
@@ -292,7 +318,7 @@ release_filters: &release_filters
     ignore: /.*/
 
 all_checks: &all_checks
-  [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks]
+  [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks]
 
 workflows:
   test-and-release:
@@ -308,6 +334,10 @@ workflows:
       - dev_frontend_test:
           filters: *all_tags
       - dev_frontend_checks:
+          filters: *all_tags
+      - frontend_test:
+          filters: *all_tags
+      - frontend_checks:
           filters: *all_tags
       - coverage_finalize:
           requires: [unit_test, dev_api_test, dev_frontend_test]
@@ -383,13 +413,13 @@ workflows:
           name: release-digest-tent-test-linux
           target: tent-test
           arch: amd64
-          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, release-merge-base]
+          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks, release-merge-base]
           filters: *release_filters
       - release-digest:
           name: release-digest-tent-test-macos
           target: tent-test
           arch: arm64
-          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, release-merge-base]
+          requires: [unit_test, checks, dev_api_test, dev_api_checks, dev_frontend_test, dev_frontend_checks, frontend_test, frontend_checks, release-merge-base]
           filters: *release_filters
       - release-merge:
           name: release-merge-tent-test
