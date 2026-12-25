@@ -52,6 +52,12 @@ final class TentIntegrationServer
     private string $configurationDir;
 
     /**
+     * @var string Path of this instance's `static/setup/` directory, where
+     *             the setup wizard's built assets would be shipped.
+     */
+    private string $setupStaticDir;
+
+    /**
      * @var integer|null Port the server listens on, once started.
      */
     private ?int $port = null;
@@ -75,6 +81,9 @@ final class TentIntegrationServer
 
         $this->configurationDir = $this->appDir . '/configuration';
         mkdir($this->configurationDir);
+
+        $this->setupStaticDir = $this->appDir . '/static/setup';
+        mkdir($this->setupStaticDir, 0777, true);
 
         file_put_contents($this->appDir . '/router.php', "<?php\nrequire __DIR__ . '/index.php';\n");
     }
@@ -109,6 +118,28 @@ final class TentIntegrationServer
     public function configurationJsonPath(): string
     {
         return $this->configurationDir . '/configuration.json';
+    }
+
+    /**
+     * Writes a fixture file into this instance's `static/setup/` directory,
+     * for tests exercising the setup wizard's static-asset rules. Creates
+     * any intermediate subdirectory (e.g. `assets/`) as needed.
+     *
+     * Must be called before start(), same as configurationDir()/
+     * configurationJsonPath() callers do for the configuration directory.
+     *
+     * @param string $relativePath Path relative to `static/setup/` (e.g. 'assets/app.js').
+     * @param string $content      File content to write.
+     * @return void
+     */
+    public function writeSetupStaticFixture(string $relativePath, string $content): void
+    {
+        $path = $this->setupStaticDir . '/' . ltrim($relativePath, '/');
+        $directory = dirname($path);
+        if (!is_dir($directory)) {
+            mkdir($directory, 0777, true);
+        }
+        file_put_contents($path, $content);
     }
 
     /**
