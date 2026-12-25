@@ -5,7 +5,7 @@ Issue: [419-fix-first-run-configuration-setup-cannot-save-in-the-production-imag
 ## Overview
 Make `configuration/` writable by `app` in the production image, report write failures distinctly from a lost race, and run `ConfigurationLock` on every request so existing installs are backfilled and setup stays closed once the marker exists. A harness service proves setup works against the built image.
 
-Spec: [First-run configuration flow for Tent](../../specs/first-run-configuration-flow-for-tent/specs.md)
+Spec: [First-run configuration flow for Tent](docs/agents/specs/first-run-configuration-flow-for-tent/specs.md)
 Spec revision: `sha256:066c4f5d95e92ff1fda6a2a2171c1b72082b1b807f5537369b6a21ee3c4b86d7`
 The spec wins on technical detail; the issue on scope.
 
