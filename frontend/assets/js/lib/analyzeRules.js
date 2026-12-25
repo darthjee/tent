@@ -1,4 +1,9 @@
-import { MATCHER_TYPES, MIDDLEWARE_FIELDS, isFieldMissing } from '../components/ruleBuilder.js';
+import {
+  MATCHER_TYPES,
+  MIDDLEWARE_FIELDS,
+  isFieldMissing,
+  middlewareShortName,
+} from '../components/ruleBuilder.js';
 
 /**
  * Client-side structural analysis pass over the wizard's in-memory
@@ -64,20 +69,21 @@ function analyzeMatchers(matchers) {
 /**
  * Checks one middleware's required fields.
  *
- * @param {Object} middleware      - The middleware configuration (includes `type`).
+ * @param {Object} middleware      - The middleware configuration (includes `class`).
  * @param {number} middlewareIndex - Position within the rule's middleware list.
  * @returns {string[]} Warning messages, empty when the middleware looks fine.
  */
 function analyzeMiddleware(middleware, middlewareIndex) {
-  const fields = MIDDLEWARE_FIELDS[middleware.type];
+  const name = middlewareShortName(middleware);
+  const fields = MIDDLEWARE_FIELDS[name];
 
   if (!fields) {
-    return [`Middleware #${middlewareIndex + 1} has an unknown type "${middleware.type}".`];
+    return [`Middleware #${middlewareIndex + 1} has an unknown type "${name}".`];
   }
 
   return fields
     .filter((field) => field.required && isFieldMissing(field, middleware[field.name]))
-    .map((field) => `${middleware.type} (middleware #${middlewareIndex + 1}) is missing "${field.label}".`);
+    .map((field) => `${name} (middleware #${middlewareIndex + 1}) is missing "${field.label}".`);
 }
 
 /**
