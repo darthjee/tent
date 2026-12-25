@@ -6,7 +6,7 @@ Main plan: [plan.md](plan.md)
 
 Ships `frontend/`'s build (`frontend/dist/`, produced by `frontend`) to the runtime path `tent` serves from: `source/source/static/setup/` in dev, `/var/www/html/static/setup/` in the production image. See [plan.md](plan.md#shared-contracts) for the full contract between `frontend`, `infra` and `tent`.
 
-Spec: [First-run configuration flow for Tent](../../specs/first-run-configuration-flow-for-tent/specs.md)
+Spec: [First-run configuration flow for Tent](docs/agents/specs/first-run-configuration-flow-for-tent/specs.md)
 Spec revision: `sha256:066c4f5d95e92ff1fda6a2a2171c1b72082b1b807f5537369b6a21ee3c4b86d7`
 The spec wins on technical detail; the issue on scope.
 

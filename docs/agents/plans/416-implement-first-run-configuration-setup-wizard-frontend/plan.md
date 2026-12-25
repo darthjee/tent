@@ -6,7 +6,7 @@ Issue: [416-implement-first-run-configuration-setup-wizard-frontend.md](../../is
 
 Build the setup wizard: a brand-new top-level `frontend/` React/Vite app that walks an operator through Tent's first configuration, served by Tent itself only while unconfigured. The backend half (status/configure endpoints, lock handling) is already merged (#417). This plan covers three agents: `frontend` builds the wizard app itself, `tent` wires its two setup-only static serving rules into the PHP bootstrap, and `infra` builds `frontend/dist/` into both the dev Compose stack and the production Docker image, plus the CI jobs that test/lint the new app.
 
-Spec: [First-run configuration flow for Tent](../../specs/first-run-configuration-flow-for-tent/specs.md)
+Spec: [First-run configuration flow for Tent](docs/agents/specs/first-run-configuration-flow-for-tent/specs.md)
 Spec revision: `sha256:066c4f5d95e92ff1fda6a2a2171c1b72082b1b807f5537369b6a21ee3c4b86d7`
 The spec wins on technical detail; the issue on scope.
 
