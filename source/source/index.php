@@ -1,6 +1,7 @@
 <?php
 
 use Tent\Configuration;
+use Tent\Middlewares\SetPathMiddleware;
 use Tent\Models\Request;
 use Tent\Models\Response;
 use Tent\RequestHandlers\SetupConfigureRequestHandler;
@@ -65,6 +66,17 @@ if (file_exists($configFile)) {
         'matchers' => [
             ['method' => 'POST', 'uri' => '/api/setup/configure', 'type' => 'exact'],
         ],
+    ]);
+    // Serves the setup wizard's built assets. Registered after the two API
+    // rules above so '/api/setup/*' still wins first-match.
+    Configuration::buildRule([
+        'handler' => ['type' => 'static', 'location' => __DIR__ . '/static/setup'],
+        'matchers' => [['method' => 'GET', 'uri' => '/', 'type' => 'exact']],
+        'middlewares' => [['class' => SetPathMiddleware::class, 'path' => '/index.html']],
+    ]);
+    Configuration::buildRule([
+        'handler' => ['type' => 'static', 'location' => __DIR__ . '/static/setup'],
+        'matchers' => [['method' => 'GET', 'uri' => '/', 'type' => 'begins_with']],
     ]);
 }
 

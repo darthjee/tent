@@ -35,6 +35,22 @@ class SetupConfigurationTest extends TestCase
         $this->assertSame(404, $missing['status']);
     }
 
+    public function testUnconfiguredBootstrapServesTheSetupWizardStaticAssets(): void
+    {
+        $this->server = new TentIntegrationServer();
+        $this->server->writeSetupStaticFixture('index.html', '<html>setup-wizard</html>');
+        $this->server->writeSetupStaticFixture('assets/app.js', 'console.log("setup-wizard");');
+        $this->server->start();
+
+        $root = $this->server->get('/');
+        $this->assertSame(200, $root['status']);
+        $this->assertSame('<html>setup-wizard</html>', $root['body']);
+
+        $asset = $this->server->get('/assets/app.js');
+        $this->assertSame(200, $asset['status']);
+        $this->assertSame('console.log("setup-wizard");', $asset['body']);
+    }
+
     public function testLegacyConfigurePhpBootstrapsAsBefore(): void
     {
         $this->server = new TentIntegrationServer();

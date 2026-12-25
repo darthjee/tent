@@ -1,4 +1,15 @@
 FROM darthjee/scripts:0.12.0 AS scripts
+
+# Builds the setup wizard bundle (frontend/) that gets copied into the final
+# image below. The frontend-src build context is frontend/ (see
+# scripts/build_docker_image.sh's image_config()).
+FROM node:22 AS frontend-build
+WORKDIR /frontend
+COPY --from=frontend-src package.json package-lock.json ./
+RUN npm ci
+COPY --from=frontend-src . .
+RUN npm run build
+
 FROM php:8.4-apache AS base
 
 # Create app user and directory structure
@@ -54,5 +65,10 @@ USER app
 WORKDIR /var/www/html
 
 COPY source/ /var/www/html/
+
+# The setup wizard's built assets, served by Tent's setup-only static rules
+# while unconfigured (source/source/static/setup/ at runtime, see
+# source/source/index.php).
+COPY --chown=app:app --from=frontend-build /frontend/dist /var/www/html/static/setup/
 
 CMD ["apache2-foreground"]

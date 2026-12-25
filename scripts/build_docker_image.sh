@@ -52,10 +52,11 @@ image_config() {
       DOCKERFILE="dockerfiles/tent/Dockerfile"
       CONTEXT="source"
       IMAGE_NAME="darthjee/tent"
-      # The Apache access-log assets live under dockerfiles/tent/, outside
-      # the "source" build context, so they are wired in as an extra named
-      # build context (see buildx_base_cmd()).
-      EXTRA_BUILD_CONTEXT="tent-assets=dockerfiles/tent"
+      # The Apache access-log assets live under dockerfiles/tent/, and the
+      # setup wizard's sources live under frontend/, both outside the
+      # "source" build context, so they are wired in as extra named build
+      # contexts (space separated; see buildx_base_cmd()).
+      EXTRA_BUILD_CONTEXT="tent-assets=dockerfiles/tent frontend-src=frontend"
       CHECK_DEPLOY=true
       CHECK_ACCESS_LOG=true
       CHECK_ERROR_LOG=true
@@ -595,7 +596,8 @@ PHP
   echo "Error-log check OK (safe matches stock without the referer suffix)"
 
   run_error_log_case "$ref" -e EXPECT=dropin \
-    -v "${tmp_dir}/tent.d:/etc/apache2/tent.d:ro"
+    -v "${tmp_dir}/tent.d:/etc/apache2/tent.d:ro" \
+    -v "${tmp_dir}/configuration/configure.php:/var/www/html/configuration/configure.php:ro"
   run_error_log_case "$ref" -e EXPECT=invalid -e TENT_ERROR_LOG_FORMAT=bogus
   run_error_log_case "$ref" -e EXPECT=order
 )
@@ -1037,12 +1039,17 @@ digest_file() {
 }
 
 # Sets BUILDX_CMD to the common buildx build invocation for the configured
-# image/arch; callers append their output flags.
+# image/arch; callers append their output flags. EXTRA_BUILD_CONTEXT may name
+# more than one extra context (space separated, e.g. "a=dir-a b=dir-b"), one
+# per --build-context flag.
 buildx_base_cmd() {
   BUILDX_CMD=(docker buildx build --platform "$PLATFORM" -f "$DOCKERFILE")
 
   if [[ -n "$EXTRA_BUILD_CONTEXT" ]]; then
-    BUILDX_CMD+=(--build-context "$EXTRA_BUILD_CONTEXT")
+    local extra_context
+    for extra_context in $EXTRA_BUILD_CONTEXT; do
+      BUILDX_CMD+=(--build-context "$extra_context")
+    done
   fi
 
   BUILDX_CMD+=("$CONTEXT")

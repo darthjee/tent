@@ -40,6 +40,7 @@ services:
       - ./docker_volumes/cache:/home/app/app/source/cache/
       - ./source:/home/app/app
       - ./dev/frontend/dist/:/home/app/app/source/static/
+      - ./frontend/dist/:/home/app/app/source/static/setup/
 
   base_build:
     <<: *base
@@ -67,7 +68,7 @@ services:
   tent_app:
     <<: *base
     env_file: .env
-    depends_on: [base_build, tent_httpbin, api_dev, frontend_dev]
+    depends_on: [base_build, tent_httpbin, api_dev, frontend_dev, frontend_setup_build]
     environment:
       - PHP_ENV=development
       - TENT_OUTPUT_GUARD=off
@@ -95,6 +96,21 @@ services:
     volumes:
       - ./dev/frontend:/home/node/app
       - ./docker_volumes/node_modules:/home/node/app/node_modules
+
+  # One-off build of the setup wizard bundle (frontend/), the same role
+  # base_build plays for the PHP image: runs once per "docker compose up" and
+  # leaves ./frontend/dist/ on the host for the base anchor's bind mount.
+  # Installs its own dependencies first (unlike frontend_dev, which expects a
+  # manual "npm install" for its long-running dev server, see
+  # dev/frontend/README.md) so a fresh checkout needs no extra manual step
+  # beyond "make build && docker compose up".
+  frontend_setup_build:
+    env_file: .env
+    image: darthjee/node:0.2.1
+    volumes:
+      - ./frontend:/home/node/app
+      - ./docker_volumes/node_modules_setup:/home/node/app/node_modules
+    command: sh -c "npm ci && npm run build"
 
   api_dev_phpmyadmin:
     env_file: .env
