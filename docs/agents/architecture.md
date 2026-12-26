@@ -5,6 +5,7 @@ How Tent is put together, split by topic.
 - [Source Layout](architecture/source-layout.md) — the folder tree of `source/`, `dev/` and `docker_volumes/`.
 - [Request Lifecycle](architecture/request-lifecycle.md) — the entry point's fixed order, `OutputGuard` and its failure handling, `ServerErrorResponder` and `ResponseSender`.
 - [Routing](architecture/routing.md) — `Configuration`, `RequestProcessor`, `Rule`, the built-in handlers, middlewares and matchers, and the shape of a configuration rule.
+- [First-Run Configuration](architecture/first-run-configuration.md) — the setup lock, `configuration.json`, the setup API and the setup wizard.
 - [Content and Support Classes](architecture/content-and-support.md) — the cache and file abstractions, the HTTP client, utils, validators, exceptions and the manual class loader.
 - [Logging](architecture/logging.md) — `Logger` and `LOG_LEVEL`, the debug log messages, the Apache access and error logs, PHP error output and server identity.
 - [Dev Applications](architecture/dev-apps.md) — the mock dev API and the dev frontend.
