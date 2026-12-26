@@ -72,7 +72,7 @@ Every spec is listed in [`docs/agents/specs.md`](docs/agents/specs.md), the perm
 - **PHP**: PSR-12 code style, enforced via `composer lint` / `composer lint:fix`.
 - **JavaScript/React**: ESLint, enforced via `npm run lint` / `npm run lint_fix`.
 - **PHP tests**: PHPUnit — unit and integration tests under `source/tests/`.
-- **Frontend tests**: Jasmine — specs under `dev/frontend/spec/`.
+- **Frontend tests**: Jasmine — specs under `dev/frontend/spec/` and `frontend/spec/`.
 - **PHP dependencies**: Composer.
 - **JS dependencies**: npm.
 - **Atomic commits**: one logical change per commit. Tests and implementation go in the same commit; documentation updates (issue files, plan files) are separate commits.
@@ -108,6 +108,14 @@ docker compose run --rm frontend_dev npm test          # Jasmine tests
 docker compose run --rm frontend_dev npm run lint      # ESLint
 docker compose run --rm frontend_dev npm run lint_fix  # Auto-fix
 docker compose run --rm frontend_dev npm run build     # Build static files for production
+```
+
+### Setup wizard (`frontend/`)
+```bash
+docker compose run --rm frontend_setup_build sh -c "npm ci && npm test"          # Jasmine tests
+docker compose run --rm frontend_setup_build sh -c "npm ci && npm run lint"      # ESLint
+docker compose run --rm frontend_setup_build sh -c "npm ci && npm run lint_fix"  # Auto-fix
+docker compose run --rm frontend_setup_build sh -c "npm ci && npm run build"     # Build into frontend/dist/
 ```
 
 ### Dev API

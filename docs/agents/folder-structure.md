@@ -6,6 +6,7 @@
 |-----------------|-------------|
 | `source/` | Tent PHP source code, unit/integration tests, and Composer config. |
 | `dev/` | Dev application used to test Tent: mock backend API and React/Vite frontend. |
+| `frontend/` | React/Vite first-run setup wizard, built into the production image. See [First-Run Configuration](architecture/first-run-configuration.md). |
 | `dockerfiles/` | Dockerfiles for all container images used by the project and CI. |
 | `docker_volumes/` | Directories mounted as Docker volumes at runtime (cache, DB data, uploads, etc.). |
 | `docs/` | Developer and agent documentation. |
@@ -54,6 +55,7 @@
 | `photos/` | Uploaded photos for the dev application. |
 | `vendor/` | Composer vendor directory (shared between host and container). |
 | `node_modules/` | npm packages (shared between host and container). |
+| `node_modules_setup/` | npm packages of `frontend/`. |
 
 ## `harness/`
 
