@@ -5,6 +5,7 @@ namespace Tent\RequestHandlers;
 use Tent\Models\RequestInterface;
 use Tent\Models\Response;
 use Tent\Service\ConfigurationLock;
+use Tent\Service\RuleBuildValidator;
 use Tent\Utils\FileUtils;
 
 /**
@@ -17,7 +18,12 @@ use Tent\Utils\FileUtils;
  *      malformed body (missing/invalid fields) returns
  *      `400 {"error": "invalid_configuration"}` and never attempts to claim
  *      the lock.
- *   2. `fopen($lockMarkerPath, 'x')` (`O_CREAT|O_EXCL`) is attempted — atomic
+ *   2. Every rule is then built by {@see RuleBuildValidator}, still before the
+ *      lock is touched. When any of them cannot be built, returns
+ *      `400 {"error": "invalid_configuration", "details": [...]}`, with one
+ *      `{"rule": <zero-based index>, "message": <string>}` entry per failing
+ *      rule.
+ *   3. `fopen($lockMarkerPath, 'x')` (`O_CREAT|O_EXCL`) is attempted — atomic
  *      at the filesystem level, no `flock()` needed.
  *      - Losing the race (the file already exists): returns
  *        `409 {"error": "already_configured"}` without touching
@@ -101,6 +107,14 @@ final class SetupConfigureRequestHandler extends RequestHandler
 
         if (!$this->isValidConfiguration($decoded)) {
             return $this->jsonResponse($request, 400, ['error' => 'invalid_configuration']);
+        }
+
+        $failures = (new RuleBuildValidator())->validate($decoded['rules']);
+        if ($failures !== []) {
+            return $this->jsonResponse($request, 400, [
+                'error' => 'invalid_configuration',
+                'details' => $failures,
+            ]);
         }
 
         $lockMarkerPath = $this->lock->lockMarkerPath();

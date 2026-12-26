@@ -1,0 +1,166 @@
+{
+  "rules": [
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/file-cache",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\FileCacheMiddleware",
+          "location": "./cache"
+        }
+      ]
+    },
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/cache-staleness",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\CacheStalenessMiddleware",
+          "location": "./cache",
+          "host": "http://api:80",
+          "maxAgeSeconds": 60
+        }
+      ]
+    },
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/cache-cleanup",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\CacheCleanupMiddleware",
+          "location": "./cache"
+        }
+      ]
+    },
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/set-headers",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\SetHeadersMiddleware",
+          "headers": {
+            "Host": "backend.local"
+          }
+        }
+      ]
+    },
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/rename-header",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\RenameHeaderMiddleware",
+          "from": "Host",
+          "to": "X-Forwarded-Host"
+        }
+      ]
+    },
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/set-path",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\SetPathMiddleware",
+          "path": "/index.html"
+        }
+      ]
+    },
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/filter-query",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\FilterQueryParamsMiddleware",
+          "params": [
+            "page",
+            "limit"
+          ],
+          "mode": "allow"
+        }
+      ]
+    },
+    {
+      "handler": {
+        "type": "proxy",
+        "host": "http://api:80"
+      },
+      "matchers": [
+        {
+          "method": "GET",
+          "uri": "/redirect",
+          "type": "exact"
+        }
+      ],
+      "middlewares": [
+        {
+          "class": "Tent\\Middlewares\\RedirectMiddleware",
+          "pattern": "#^/old/(.*)$#",
+          "replacement": "/new/$1"
+        }
+      ]
+    }
+  ]
+}

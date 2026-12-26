@@ -2,6 +2,7 @@ import {
   isAlreadyConfiguredError,
   groupWarningsByRule,
   resolveInvalidConfigurationError,
+  resolveErrorDetails,
   isSubmitDisabled,
 } from '../../assets/js/lib/reviewScreenHelpers.js';
 import { SetupConfigureError } from '../../assets/js/clients/SetupClient.js';
@@ -76,6 +77,40 @@ describe('ReviewScreen', function() {
       resolveInvalidConfigurationError({ isError: true, error });
 
       expect(rules).toEqual(snapshot);
+    });
+  });
+
+  describe('server error details', function() {
+    const failure = (body) => ({ isError: true, error: new SetupConfigureError(400, body) });
+
+    it('should list each failing rule with a one-based number', function() {
+      const mutation = failure({
+        error: 'invalid_configuration',
+        details: [
+          { rule: 0, message: "Invalid redirect pattern '/old'." },
+          { rule: 2, message: 'rule could not be built' },
+        ],
+      });
+
+      expect(resolveErrorDetails(mutation)).toEqual([
+        "Rule #1: Invalid redirect pattern '/old'.",
+        'Rule #3: rule could not be built',
+      ]);
+    });
+
+    it('should return no lines without details, keeping the error text', function() {
+      const mutation = failure({ error: 'invalid_configuration' });
+
+      expect(resolveErrorDetails(mutation)).toEqual([]);
+      expect(resolveInvalidConfigurationError(mutation)).toBe('invalid_configuration');
+    });
+
+    it('should return no lines when the response has no body', function() {
+      expect(resolveErrorDetails(failure(null))).toEqual([]);
+    });
+
+    it('should return no lines when the mutation has not failed', function() {
+      expect(resolveErrorDetails({ isError: false, error: null })).toEqual([]);
     });
   });
 

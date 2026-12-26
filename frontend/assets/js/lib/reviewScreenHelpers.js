@@ -49,6 +49,21 @@ function resolveInvalidConfigurationError(mutation) {
 }
 
 /**
+ * Returns the per-rule errors of a failed submission as display lines, with
+ * the zero-based `rule` index shown one-based.
+ *
+ * @param {{isError: boolean, error: Error}} mutation - The configure mutation.
+ * @returns {string[]} `Rule #<n>: <message>` lines, empty when there are no `details`.
+ */
+function resolveErrorDetails(mutation) {
+  const details = mutation.isError ? mutation.error.body?.details : null;
+  if (!Array.isArray(details)) {
+    return [];
+  }
+  return details.map(({ rule, message }) => `Rule #${rule + 1}: ${message}`);
+}
+
+/**
  * Tells whether the submit control should be disabled: the zero-rules
  * guard, plus the mutation's own in-flight/already-succeeded states.
  *
@@ -64,5 +79,6 @@ export {
   isAlreadyConfiguredError,
   groupWarningsByRule,
   resolveInvalidConfigurationError,
+  resolveErrorDetails,
   isSubmitDisabled,
 };

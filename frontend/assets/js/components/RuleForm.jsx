@@ -4,6 +4,8 @@ import {
   MIDDLEWARE_FIELDS,
   MIDDLEWARE_TYPES,
   buildRule,
+  effectiveRawValue,
+  middlewareErrors,
   middlewareToFormValues,
 } from './ruleBuilder';
 
@@ -88,7 +90,8 @@ export default function RuleForm({ rules, onAddRule, onUpdateRule, onRemoveRule,
 
   const canSubmit = handlerValue.trim() !== ''
     && matchers.length > 0
-    && matchers.every((matcher) => matcher.method.trim() !== '' && matcher.uri.trim() !== '');
+    && matchers.every((matcher) => matcher.method.trim() !== '' && matcher.uri.trim() !== '')
+    && middlewares.every(({ type, values }) => Object.keys(middlewareErrors(type, values)).length === 0);
 
   const handleSubmit = (event) => {
     event.preventDefault();
@@ -258,21 +261,57 @@ function MiddlewareFields({ middlewares, onAdd, onTypeChange, onFieldChange, onR
               &times;
             </button>
           </div>
-          {(MIDDLEWARE_FIELDS[middleware.type] || []).map((field) => (
-            <input
-              key={field.name}
-              type="text"
-              className="form-control mb-2"
-              placeholder={field.label}
-              value={middleware.values[field.name] || ''}
-              onChange={(event) => onFieldChange(index, field.name, event.target.value)}
-            />
-          ))}
+          <MiddlewareInputs
+            middleware={middleware}
+            onFieldChange={(fieldName, value) => onFieldChange(index, fieldName, value)}
+          />
         </div>
       ))}
       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onAdd}>
         Add middleware
       </button>
+    </div>
+  );
+}
+
+function MiddlewareInputs({ middleware, onFieldChange }) {
+  const errors = middlewareErrors(middleware.type, middleware.values);
+
+  return (MIDDLEWARE_FIELDS[middleware.type] || []).map((field) => (
+    <MiddlewareInput
+      key={field.name}
+      field={field}
+      value={middleware.values[field.name]}
+      error={errors[field.name]}
+      onChange={(value) => onFieldChange(field.name, value)}
+    />
+  ));
+}
+
+function MiddlewareInput({ field, value, error, onChange }) {
+  const invalidClass = error ? ' is-invalid' : '';
+
+  return (
+    <div className="mb-2">
+      {field.kind === 'select' ? (
+        <select
+          className={`form-select${invalidClass}`}
+          aria-label={field.label}
+          value={effectiveRawValue(field, value)}
+          onChange={(event) => onChange(event.target.value)}
+        >
+          {field.options.map((option) => <option key={option} value={option}>{option}</option>)}
+        </select>
+      ) : (
+        <input
+          type="text"
+          className={`form-control${invalidClass}`}
+          placeholder={field.label}
+          value={value || ''}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
+      {error && <div className="invalid-feedback">{error}</div>}
     </div>
   );
 }

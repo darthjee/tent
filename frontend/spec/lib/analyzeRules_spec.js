@@ -6,7 +6,7 @@ describe('analyzeRules', function() {
       {
         handler: { type: 'proxy', host: 'http://api:80' },
         matchers: [{ method: 'GET', uri: '/persons', type: 'exact' }],
-        middlewares: [{ type: 'SetPathMiddleware', path: '/index.html' }]
+        middlewares: [{ class: 'Tent\\Middlewares\\SetPathMiddleware', path: '/index.html' }]
       }
     ];
 
@@ -98,7 +98,7 @@ describe('analyzeRules', function() {
       {
         handler: { type: 'proxy', host: 'http://api:80' },
         matchers: [{ method: 'GET', uri: '/persons', type: 'exact' }],
-        middlewares: [{ type: 'RenameHeaderMiddleware', from: 'Host', to: '' }]
+        middlewares: [{ class: 'Tent\\Middlewares\\RenameHeaderMiddleware', from: 'Host', to: '' }]
       }
     ];
 
@@ -114,7 +114,7 @@ describe('analyzeRules', function() {
       {
         handler: { type: 'proxy', host: 'http://api:80' },
         matchers: [{ method: 'GET', uri: '/persons', type: 'exact' }],
-        middlewares: [{ type: 'CustomMiddleware' }]
+        middlewares: [{ class: 'Tent\\Middlewares\\CustomMiddleware' }]
       }
     ];
 
@@ -122,6 +122,22 @@ describe('analyzeRules', function() {
 
     expect(warnings).toEqual([
       { ruleIndex: 0, message: 'Middleware #1 has an unknown type "CustomMiddleware".' }
+    ]);
+  });
+
+  it('should report an unknown class outside the built-in namespace in full', function() {
+    const rules = [
+      {
+        handler: { type: 'proxy', host: 'http://api:80' },
+        matchers: [{ method: 'GET', uri: '/persons', type: 'exact' }],
+        middlewares: [{ class: 'App\\CustomMiddleware' }]
+      }
+    ];
+
+    const warnings = analyzeRules(rules);
+
+    expect(warnings).toEqual([
+      { ruleIndex: 0, message: 'Middleware #1 has an unknown type "App\\CustomMiddleware".' }
     ]);
   });
 
