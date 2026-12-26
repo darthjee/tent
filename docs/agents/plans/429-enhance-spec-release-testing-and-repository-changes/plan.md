@@ -8,7 +8,7 @@ Write the decisions of the issue into the release script spec, remove the open p
 ## Context
 The decisions are under `## Solution` > `### Decisions` in the issue. This is the last open enhancement of #426 (#428 is closed).
 
-Spec: [Release script](../../specs/release-script/specs.md)
+Spec: [Release script](docs/agents/specs/release-script/specs.md)
 Spec revision: `sha256:b128c94dc287133fe43db049e295ddf57d322edfb65fffbe10d9178986dd19e7`
 The spec wins on technical detail; the issue on scope.
 
