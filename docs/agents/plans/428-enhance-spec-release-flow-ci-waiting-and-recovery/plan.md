@@ -8,7 +8,7 @@ Write the decisions of the issue's `## Solution` into the two parts of the relea
 ## Context
 The decisions were taken in the issue and are the source for this edit. The issue records what CircleCI was observed to report.
 
-Spec: [Release script](../../specs/release-script/specs.md)
+Spec: [Release script](docs/agents/specs/release-script/specs.md)
 Spec revision: `sha256:5734b13f5d5b12e65bde8b96e0b997797cf6fe498a0c11fc32a5b0b5041c28fd`
 The spec wins on technical detail; the issue on scope.
 
