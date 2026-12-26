@@ -104,3 +104,4 @@ Rules:
 
 | Spec | Summary | Status |
 | --- | --- | --- |
+| [Release script](specs/release-script/specs.md) | `scripts/release.sh`, one command that takes `main` to a pushed release tag, waiting for CI on the PR and on `main`. | Drafting |
