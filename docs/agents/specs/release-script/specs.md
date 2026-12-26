@@ -1,6 +1,6 @@
 # Release script
 
-- **Status:** Drafting
+- **Status:** Ready
 - **Origin:** #426
 - **Folded by:** #431
 
