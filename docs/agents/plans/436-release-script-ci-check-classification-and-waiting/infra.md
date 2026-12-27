@@ -8,7 +8,7 @@ Add `checks.sh`, the shared poll loop, the PR and `main` waits and their tests, 
 ## Context
 `main` requires no status check, so the release script must check CI itself. `release.sh` does not exist yet: it comes in #437, which calls these functions. The issue's "Decisions" section fixes what the spec leaves open.
 
-Spec: [Release script](../../specs/release-script/specs.md)
+Spec: [Release script](docs/agents/specs/release-script/specs.md)
 Spec revision: `sha256:df0b64a3b744865beb25c4b5169f56234f45dd84b1ccf9fc55517242f5ef4674`
 The spec wins on technical detail; the issue on scope.
 
