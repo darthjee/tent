@@ -1,8 +1,8 @@
-# Scenarios of the CI waits: pr.sh, main_ci.sh and the loop in ci_wait.sh.
+# Scenarios of the outcomes of the CI waits of pr.sh and main_ci.sh, and the
+# helpers shared with loop_scenarios.sh and merge_commit_scenarios.sh.
 #
-# Globals used: FIXTURE_DIR, ORIGIN_DIR, STUB_DIR, WAIT_STATUS, WAIT_OUTPUT,
-#   WAIT_ERRORS
-# Functions used: assertions.sh, fixture.sh, ci_stubs.sh
+# Globals used: STUB_DIR, WAIT_STATUS, WAIT_ERRORS
+# Functions used: assertions.sh, ci_stubs.sh
 
 HEAD_SHA=abc123
 OPEN_PR="OPEN|false|$HEAD_SHA|MERGEABLE"
@@ -99,107 +99,6 @@ scenario_wait_pr_never_mergeable_times_out() {
   assert_wait 5 "90x30" "unknown"
 }
 
-scenario_wait_required_check_never_registered() {
-  setup_stubs
-  respond check_runs 0
-  respond statuses 0 "$PASSED_STATUS"
-
-  wait_main
-
-  assert_wait 5 "20x30" "never registered"
-  assert_contains "$WAIT_ERRORS" "never appeared" "reason"
-}
-
-scenario_wait_required_check_registered_late() {
-  setup_stubs
-  repeat 3 check_runs 0
-  respond check_runs 0 "$PASSED_RUN"
-  respond statuses 0
-
-  wait_main
-
-  assert_wait 0 "3x30" "registered late"
-}
-
-scenario_wait_timeout_prints_only_changes() {
-  setup_stubs
-  respond pr_state 0 "$OPEN_PR"
-  respond check_runs 0 "$PENDING_RUN"
-  respond statuses 0 "$PASSED_STATUS"
-
-  wait_pr
-
-  assert_wait 5 "90x30" "timeout"
-  assert_equals $'CI: pending\n  - test-and-release\nTimed out waiting for CI on abc123' \
-    "$WAIT_ERRORS" "progress"
-}
-
-# Each of the three queries of a poll, failing with an output that would pass.
-scenario_wait_ten_consecutive_failures() {
-  local query
-
-  for query in pr_state check_runs statuses; do
-    setup_stubs
-    if [[ "$query" == pr_state ]]; then
-      respond pr_state 1 "$OPEN_PR"
-      green_checks
-    else
-      respond pr_state 0 "$OPEN_PR"
-      respond "$query" 1 "$PASSED_RUN"
-      [[ "$query" == check_runs ]] || respond check_runs 0 "$PASSED_RUN"
-      [[ "$query" == statuses ]] || respond statuses 0 "$PASSED_STATUS"
-    fi
-
-    wait_pr
-
-    assert_wait 1 "9x30" "$query failing"
-    assert_equals 10 "$(calls_of "$query")" "$query calls"
-    assert_contains "$WAIT_ERRORS" "failed 10 times in a row" "reason"
-  done
-}
-
-scenario_wait_a_success_resets_the_failures() {
-  setup_stubs
-  repeat 9 check_runs 1
-  respond check_runs 0 "$PENDING_RUN"
-  repeat 9 check_runs 1
-  respond check_runs 0 "$PASSED_RUN"
-  respond statuses 0
-
-  wait_main
-
-  assert_wait 0 "19x30" "failures then success"
-}
-
-scenario_wait_failed_polls_count_for_the_missing_check() {
-  setup_stubs
-  repeat 9 check_runs 1
-  repeat 9 check_runs 0
-  repeat 9 check_runs 1
-  respond check_runs 0
-  respond statuses 0
-
-  wait_main
-
-  assert_wait 5 "27x30" "missing after failures"
-}
-
-scenario_wait_failed_polls_count_for_the_timeout() {
-  local count=0
-
-  setup_stubs
-  while [[ $count -lt 10 ]]; do
-    repeat 9 check_runs 1
-    respond check_runs 0 "$PENDING_RUN"
-    count=$((count + 1))
-  done
-  respond statuses 0
-
-  wait_main
-
-  assert_wait 5 "90x30" "timeout with failures"
-}
-
 scenario_wait_main_green_and_red() {
   setup_stubs
   green_checks
@@ -216,67 +115,4 @@ scenario_wait_main_green_and_red() {
   wait_main
 
   assert_wait 3 "" "red"
-}
-
-scenario_wait_merge_commit() {
-  local sha
-
-  create_origin
-  sha="$(loose_commit "Squash merge")" || abort "could not create the commit"
-  git -C "$FIXTURE_DIR" push -q origin "$sha:refs/heads/main" || abort "could not push"
-  # The commit is only known to be in origin/main after a fetch.
-  git -C "$FIXTURE_DIR" update-ref refs/remotes/origin/main HEAD || abort "could not rewind"
-  setup_stubs
-  respond merge_commit 1
-  respond merge_commit 0
-  respond merge_commit 0 "$sha"
-
-  run_wait read_merge_commit 7
-
-  assert_wait 0 "2x10" "third attempt"
-  assert_equals "$sha" "$WAIT_OUTPUT" "merge commit"
-}
-
-scenario_wait_merge_commit_unreadable() {
-  local status
-
-  create_origin
-  for status in 0 1; do
-    setup_stubs
-    respond merge_commit "$status"
-
-    run_wait read_merge_commit 7
-
-    assert_wait 1 "2x10" "empty merge commit, gh status $status"
-    assert_equals 3 "$(calls_of merge_commit)" "attempts"
-    assert_equals "" "$WAIT_OUTPUT" "output"
-    assert_contains "$WAIT_ERRORS" "Could not read the merge commit" "reason"
-  done
-}
-
-scenario_wait_merge_commit_not_in_main() {
-  local sha
-
-  create_origin
-  sha="$(loose_commit "Not merged")" || abort "could not create the commit"
-  setup_stubs
-  respond merge_commit 0 "$sha"
-
-  run_wait read_merge_commit 7
-
-  assert_wait 1 "" "not an ancestor"
-  assert_equals "" "$WAIT_OUTPUT" "output"
-  assert_contains "$WAIT_ERRORS" "is not in origin/main" "reason"
-}
-
-scenario_wait_merge_commit_fetch_failing() {
-  create_origin
-  rm -rf "$ORIGIN_DIR"
-  setup_stubs
-  respond merge_commit 0 "$HEAD_SHA"
-
-  run_wait read_merge_commit 7
-
-  assert_wait 1 "2x10" "fetch failing"
-  assert_contains "$WAIT_ERRORS" "Could not fetch origin" "reason"
 }
