@@ -4,6 +4,8 @@
 # Globals set: REMOTE_TAGS
 # Functions used: retry_once (ci_wait.sh)
 
+PIPELINES_URL='https://app.circleci.com/pipelines/github/darthjee/tent'
+
 VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+$'
 
 # Prints the remote tag refs, or nothing when the query fails.
@@ -126,4 +128,48 @@ resolve_version() {
     minor) echo "$major.$((minor + 1)).0" ;;
     patch) echo "$major.$minor.$((patch + 1))" ;;
   esac
+}
+
+# Tags the commit and pushes that tag alone, leaving a tag already there on
+# origin. Tags are never moved. Returns 1 on any failure, keeping a local tag
+# that could not be pushed.
+publish_tag() {
+  local version="$1" sha="$2" remote local_commit=""
+
+  # Checked again right before pushing.
+  read_remote_tags || return 1
+  remote="$(remote_tag_commit "$version")"
+
+  if git show-ref --verify --quiet "refs/tags/$version"; then
+    local_commit="$(git rev-parse --verify "refs/tags/$version^{commit}")" || {
+      echo "Could not read the local tag $version" >&2
+      return 1
+    }
+    if [[ "$local_commit" != "$sha" ]]; then
+      echo "The local tag $version is on $local_commit, not on $sha" >&2
+      return 1
+    fi
+  fi
+
+  if [[ -n "$remote" ]]; then
+    if [[ "$remote" != "$sha" ]]; then
+      echo "The tag $version on origin is on $remote, not on $sha" >&2
+      return 1
+    fi
+    echo "The tag $version is already on $sha"
+    return 0
+  fi
+
+  if [[ -z "$local_commit" ]]; then
+    git tag --no-sign "$version" "$sha" || {
+      echo "Could not create the tag $version" >&2
+      return 1
+    }
+  fi
+  git push --no-follow-tags origin "refs/tags/$version" || {
+    echo "Could not push the tag $version; the local tag is kept. Push it with:" >&2
+    echo "  git push --no-follow-tags origin refs/tags/$version" >&2
+    return 1
+  }
+  echo "Pushed the tag $version"
 }

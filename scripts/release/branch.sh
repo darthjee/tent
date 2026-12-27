@@ -1,6 +1,7 @@
-# The release branch and the bump commit, and the restore of the starting branch.
+# The release branch and the bump commit, the restore of the starting branch and
+# the cleanup of the release branches.
 #
-# Globals used: START_BRANCH, START_COMMIT
+# Globals used: START_BRANCH, START_COMMIT, PR_URL
 # Globals set: START_BRANCH, START_COMMIT
 # Functions used: retry_once (ci_wait.sh), parse_release_branch, release_title
 #   (summary.sh)
@@ -67,6 +68,7 @@ restore_on_exit() {
   set +e
   trap '' INT
   restore_start
+  [[ $status -eq 0 || -z "${PR_URL:-}" ]] || echo "PR: $PR_URL" >&2
   exit "$status"
 }
 
@@ -115,4 +117,16 @@ create_release_commit() {
     echo "Could not commit the version bump" >&2
     return 1
   }
+}
+
+# Leaves the release branch and deletes it, locally and on origin. The release
+# is done by now, so a failure only warns.
+delete_release_branches() {
+  local branch="$1"
+
+  restore_start
+  git branch --quiet -D "$branch" \
+    || echo "Warning: could not delete the local branch $branch" >&2
+  git push --quiet --no-follow-tags origin --delete "refs/heads/$branch" \
+    || echo "Warning: could not delete the branch $branch on origin" >&2
 }

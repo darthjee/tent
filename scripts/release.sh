@@ -19,6 +19,7 @@ source "$RELEASE_DIR/branch.sh"
 source "$RELEASE_DIR/checks.sh"
 source "$RELEASE_DIR/ci_wait.sh"
 source "$RELEASE_DIR/pr.sh"
+source "$RELEASE_DIR/merge.sh"
 source "$RELEASE_DIR/main_ci.sh"
 source "$RELEASE_DIR/flow.sh"
 
