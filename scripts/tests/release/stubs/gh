@@ -3,11 +3,14 @@
 # Stubbed gh: answers the reads of the script, already filtered, so the -q
 # expressions are not covered, and creates and merges the PR.
 #
-# Each query (pr_state, merge_commit, merged_state, check_runs, statuses) has a
-# directory in
+# Each query (pr_state, merge_commit, merged_state, check_runs, statuses,
+# open_prs, merged_prs, head_prs) has a directory in
 # STUB_DIR with numbered responses, N.out and N.status. The Nth call gets the
 # Nth response, and the last one repeats. Every call is logged to gh.log, and
 # the calls of each query are counted in its directory.
+#
+# "pr list" answers head_prs with --head, else open_prs or merged_prs by its
+# --state; each is an empty list unless a scenario set responses.
 #
 # "pr create" prints a PR URL and, unless a scenario set responses, writes
 # pr_state from the head on the bare origin. "pr merge" checks
@@ -38,7 +41,8 @@ origin() {
 default_response() {
   [[ ! -d "$STUB_DIR/$1" ]] || return 0
   mkdir -p "$STUB_DIR/$1"
-  printf '%s\n' "$2" > "$STUB_DIR/$1/1.out"
+  : > "$STUB_DIR/$1/1.out"
+  [[ -z "$2" ]] || printf '%s\n' "$2" > "$STUB_DIR/$1/1.out"
   echo 0 > "$STUB_DIR/$1/1.status"
 }
 
@@ -114,6 +118,14 @@ esac
 
 query=""
 case "${1:-} ${2:-}" in
+  "pr list")
+    case " $* " in
+      *" --head "*) query=head_prs ;;
+      *" --state open "*) query=open_prs ;;
+      *" --state merged "*) query=merged_prs ;;
+    esac
+    [[ -z "$query" ]] || default_response "$query" ""
+    ;;
   "pr view")
     case "${4:-} ${5:-}" in
       "--json state,isDraft,headRefOid,mergeable") query=pr_state ;;

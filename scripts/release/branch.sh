@@ -25,21 +25,23 @@ local_branch_exists() {
 }
 
 # Returns 1 when the branch exists, locally or on origin, or it cannot be told.
+# Both are looked at, to print every command that deletes the leftovers.
 check_no_release_branch() {
-  local branch="$1" refs
+  local branch="$1" refs local_found=0
 
-  if local_branch_exists "$branch"; then
-    echo "The branch $branch already exists locally" >&2
-    return 1
-  fi
+  ! local_branch_exists "$branch" || local_found=1
   refs="$(retry_once list_remote_branch "$branch")" || {
     echo "Could not list the branches of origin" >&2
     return 1
   }
-  if [[ -n "$refs" ]]; then
-    echo "The branch $branch already exists on origin" >&2
-    return 1
-  fi
+  [[ $local_found -eq 1 || -n "$refs" ]] || return 0
+
+  [[ $local_found -ne 1 ]] || echo "The branch $branch already exists locally" >&2
+  [[ -z "$refs" ]] || echo "The branch $branch already exists on origin" >&2
+  echo "Delete it with:" >&2
+  [[ $local_found -ne 1 ]] || echo "  git branch -D $branch" >&2
+  [[ -z "$refs" ]] || echo "  git push origin --delete $branch" >&2
+  return 1
 }
 
 # Stays where it is when the tree is dirty, discarding nothing.
@@ -119,14 +121,42 @@ create_release_commit() {
   }
 }
 
+# Moves off the release branch when the run started on it: it ends detached at
+# origin/main, also on exit, so that the branch can be deleted.
+leave_release_branch() {
+  local branch="$1" commit
+
+  [[ "$START_BRANCH" == "$branch" ]] || return 0
+  commit="$(git rev-parse --verify origin/main)" || {
+    echo "Warning: could not read origin/main" >&2
+    return 0
+  }
+  START_BRANCH=""
+  START_COMMIT="$commit"
+}
+
+# Deletes the local release branch, unless it has commits that are not in the
+# head of the merged PR. There may be none, when resuming from another clone.
+delete_local_release_branch() {
+  local branch="$1" head="$2"
+
+  local_branch_exists "$branch" || return 0
+  if ! git merge-base --is-ancestor "refs/heads/$branch" "$head"; then
+    echo "Warning: the local branch $branch has commits that are not in the merged PR; it was kept" >&2
+    return 0
+  fi
+  git branch --quiet -D "$branch" \
+    || echo "Warning: could not delete the local branch $branch" >&2
+}
+
 # Leaves the release branch and deletes it, locally and on origin. The release
 # is done by now, so a failure only warns.
 delete_release_branches() {
-  local branch="$1"
+  local branch="$1" head="$2"
 
+  leave_release_branch "$branch"
   restore_start
-  git branch --quiet -D "$branch" \
-    || echo "Warning: could not delete the local branch $branch" >&2
+  delete_local_release_branch "$branch" "$head"
   git push --quiet --no-follow-tags origin --delete "refs/heads/$branch" \
     || echo "Warning: could not delete the branch $branch on origin" >&2
 }
