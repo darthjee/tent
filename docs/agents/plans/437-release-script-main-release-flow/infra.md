@@ -8,7 +8,7 @@ All the work is under `scripts/`. The issue's `## Solution` section holds the de
 ## Context
 `scripts/release/` already has `checks.sh`, `ci_wait.sh`, `main_ci.sh` and `pr.sh` (only the PR wait). The `scripts_tests` Compose service, the `scripts_test` CI job and the reworked `bump_version.sh` are in place. Resume, the start-up order and the runbook are out of scope.
 
-Spec: [Release script](../../specs/release-script/specs.md)
+Spec: [Release script](docs/agents/specs/release-script/specs.md)
 Spec revision: `sha256:df0b64a3b744865beb25c4b5169f56234f45dd84b1ccf9fc55517242f5ef4674`
 The spec wins on technical detail; the issue on scope.
 
