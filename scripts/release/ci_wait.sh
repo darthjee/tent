@@ -19,20 +19,31 @@ CI_FAILURE_LIMIT=10
 CI_QUERY_ATTEMPTS=3
 CI_QUERY_SECONDS=10
 
-# Runs a one-off query, printing its output. A non-zero exit or an empty output
-# is a failed attempt. Returns 1 when every attempt fails.
-query_once() {
-  local attempt=1 output
+# Runs a command until it exits 0. Returns 1 when every attempt fails.
+retry_once() {
+  local attempt=1
 
-  while true; do
-    if output="$("$@")" && [[ -n "$output" ]]; then
-      printf '%s\n' "$output"
-      return 0
-    fi
+  while ! "$@"; do
     [[ $attempt -lt $CI_QUERY_ATTEMPTS ]] || return 1
     attempt=$((attempt + 1))
     sleep "$CI_QUERY_SECONDS"
   done
+}
+
+# Prints the output of a command, failing without printing anything when it
+# exits non-zero or prints nothing.
+non_empty_output() {
+  local output
+
+  output="$("$@")" || return 1
+  [[ -n "$output" ]] || return 1
+  printf '%s\n' "$output"
+}
+
+# Runs a one-off query, printing its output. A non-zero exit or an empty output
+# is a failed attempt. Returns 1 when every attempt fails.
+query_once() {
+  retry_once non_empty_output "$@"
 }
 
 # Prints the check runs and commit statuses of a commit, as classify_checks
