@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#
+# Stubbed gh: answers only the reads of the CI waits, already filtered, so the
+# -q expressions are not covered.
+#
+# Each query (pr_state, merge_commit, check_runs, statuses) has a directory in
+# STUB_DIR with numbered responses, N.out and N.status. The Nth call gets the
+# Nth response, and the last one repeats. Every call is logged to gh.log, and
+# the calls of each query are counted in its directory.
+#
+# Globals used: STUB_DIR
+set -uo pipefail
+
+printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
+
+unknown() {
+  echo "gh stub: unknown command: $*" >&2
+  exit 64
+}
+
+query=""
+case "${1:-} ${2:-}" in
+  "pr view")
+    case "${4:-} ${5:-}" in
+      "--json state,isDraft,headRefOid,mergeable") query=pr_state ;;
+      "--json mergeCommit") query=merge_commit ;;
+    esac
+    ;;
+  "api --paginate")
+    case "${3:-}" in
+      "repos/{owner}/{repo}/commits/"*"/check-runs?per_page=100") query=check_runs ;;
+      "repos/{owner}/{repo}/commits/"*"/status?per_page=100") query=statuses ;;
+    esac
+    ;;
+esac
+
+[[ -n "$query" && -d "$STUB_DIR/$query" ]] || unknown "$@"
+
+dir="$STUB_DIR/$query"
+echo call >> "$dir/calls"
+number="$(wc -l < "$dir/calls")"
+number=$((number))
+
+while [[ $number -gt 1 && ! -f "$dir/$number.status" ]]; do
+  number=$((number - 1))
+done
+
+cat "$dir/$number.out"
+exit "$(cat "$dir/$number.status")"
