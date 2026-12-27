@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#
+# Stubbed sleep: logs the duration and returns at once.
+#
+# Globals used: STUB_DIR
+
+echo "$*" >> "$STUB_DIR/sleep.log"
