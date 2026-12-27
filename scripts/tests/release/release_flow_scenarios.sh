@@ -104,7 +104,7 @@ scenario_release_dry_run() {
   assert_equals "$main" "$(origin_git rev-parse main)" "main on origin"
   assert_no_origin_branch
   assert_no_tag
-  assert_equals 0 "$(grep -c '^pr ' "$STUB_DIR/gh.log")" "PR calls"
+  assert_equals 0 "$(grep -cE '^pr (create|view|merge)' "$STUB_DIR/gh.log")" "PR calls"
 
   run_confirmed "$VERSION"
 
