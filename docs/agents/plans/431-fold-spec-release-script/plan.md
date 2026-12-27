@@ -8,7 +8,7 @@ Move the durable content of the release script spec into `docs/agents`, describi
 ## Context
 The implementation issues (#435 to #438) are merged. `docs/agents/releasing.md` was written with them; `docs/agents/architecture/release-script.md` does not exist yet. The fold PR closes both #431 and #426.
 
-Spec: [Release script](../../specs/release-script/specs.md)
+Spec: [Release script](docs/agents/specs/release-script/specs.md)
 Spec revision: `sha256:b0cd67d3815e2e8748017a2b07b3f7fff9436df3af274696df8dda1fcd9c4d52`
 The spec wins on technical detail; the issue on scope.
 
