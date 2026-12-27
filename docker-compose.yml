@@ -129,6 +129,16 @@ services:
     env_file: .env
     image: *httpbin_image
 
+  # Shell tests of scripts/. The repository is read-only and there is no
+  # network, so the tests can neither touch the checkout nor leave the host.
+  scripts_tests:
+    image: darthjee/dev_tent-base:0.1.0
+    working_dir: /home/app/tent
+    volumes:
+      - .:/home/app/tent:ro
+    network_mode: none
+    command: bash scripts/tests/release_test.sh
+
   ###################
   # Harness (profile: harness), see harness/run.sh
 
