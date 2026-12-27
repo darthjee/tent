@@ -19,6 +19,7 @@ Agent-specific documentation lives under [`docs/agents/`](docs/agents/). Develop
 | [Runtime Flow](docs/agents/flow.md) | Entry point, request lifecycle, execution path from Apache to response. |
 | [Dev Application](docs/agents/dev-app.md) | Sample app used to test Tent: backend (PHP/MySQL), frontend (React/Vite), tests, CI jobs, and Docker Compose layout. |
 | [Contributing](docs/agents/contributing.md) | Commit guidelines, PR standards, code organization, and refactoring rules. |
+| [Releasing](docs/agents/releasing.md) | Release runbook: `scripts/release.sh` usage, exit codes, resuming, and the manual release. |
 | [Plans](docs/agents/plans/) | Implementation plans for ongoing or upcoming work. |
 | [Issues](docs/agents/issues/) | Detailed specs for open GitHub issues. |
 | [Specs](docs/agents/specs.md) | Index of every spec in `docs/agents/specs/`: forward-looking designs that guide future work, not yet implemented. |
@@ -82,6 +83,8 @@ Every spec is listed in [`docs/agents/specs.md`](docs/agents/specs.md), the perm
 
 **Always use Docker Compose (v2 syntax). Never run commands directly on the host.**
 
+The one exception is `scripts/release.sh`, which runs on the host, as it needs the maintainer's `git` and `gh` credentials. See [Releasing](docs/agents/releasing.md).
+
 Use `docker compose run` for one-off commands and `docker compose exec` only when the service is already running via `docker compose up`.
 
 `make` targets and `.claude/scripts/check_*.sh` already isolate each checkout's containers from any other Tent checkout/worktree on the same host, automatically, via `scripts/compose_project_name.sh` (no hardcoded `container_name`, and `COMPOSE_PROJECT_NAME` derived from the checkout's absolute path rather than its directory basename). If you type a bare `docker compose ...` command directly instead of going through those entry points, run this once per shell session first to get the same isolation:
@@ -122,6 +125,11 @@ docker compose run --rm frontend_setup_build sh -c "npm ci && npm run build"    
 ```bash
 docker compose run --rm api_dev composer tests
 docker compose run --rm api_dev php bin/migrate_databases.php  # Run DB migrations
+```
+
+### Release scripts
+```bash
+docker compose run --rm scripts_tests   # Shell tests of the release scripts
 ```
 
 ### End-to-end harness (production image)
