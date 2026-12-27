@@ -1,7 +1,8 @@
 # The release, step by step.
 #
 # Globals used: RELEASE_DIR, HELP, VERSION_ARGUMENT, DRY_RUN
-# Globals set: RELEASE_VERSION, PREVIOUS_TAG, RELEASE_BRANCH, PR_NUMBER, PR_URL
+# Globals set: RELEASE_VERSION, PREVIOUS_TAG, RELEASE_BRANCH, PR_HEAD,
+#   PR_NUMBER, PR_URL
 # Functions used: parse_arguments, print_usage (args.sh), run_preflight
 #   (preflight.sh), read_remote_tags, resolve_version, highest_tag,
 #   version_greater (tags.sh), release_branch_name (summary.sh),
@@ -25,15 +26,13 @@ check_version() {
 
 # Opens the PR and squash merges it once it is green.
 release_through_pr() {
-  local head
-
-  head="$(git rev-parse --verify HEAD)" || exit 1
+  PR_HEAD="$(git rev-parse --verify HEAD)" || exit 1
   open_release_pr "$RELEASE_BRANCH" "$RELEASE_VERSION" "$PREVIOUS_TAG" || exit 1
-  wait_for_pr_checks "$PR_NUMBER" "$head" || exit $?
+  wait_for_pr_checks "$PR_NUMBER" "$PR_HEAD" || exit $?
 
-  print_summary "$RELEASE_VERSION" "$PREVIOUS_TAG" "$PR_URL" "$head"
+  print_summary "$RELEASE_VERSION" "$PREVIOUS_TAG" "$PR_URL" "$PR_HEAD"
   confirm "Squash merge the PR?"
-  merge_release_pr "$PR_NUMBER" "$head" "$RELEASE_VERSION" || exit $?
+  merge_release_pr "$PR_NUMBER" "$PR_HEAD" "$RELEASE_VERSION" || exit $?
 }
 
 # Tags the merge commit once main is green on it, and cleans up.
@@ -47,11 +46,12 @@ tag_merge_commit() {
   confirm "Tag $RELEASE_VERSION and push it? This publishes the release."
   publish_tag "$RELEASE_VERSION" "$sha" || exit 1
 
-  delete_release_branches "$RELEASE_BRANCH"
+  delete_release_branches "$RELEASE_BRANCH" "$PR_HEAD"
   echo "Follow the tag pipeline at $PIPELINES_URL"
 }
 
 main() {
+  PR_HEAD=""
   PR_URL=""
   PR_NUMBER=""
   parse_arguments "$@" || {
