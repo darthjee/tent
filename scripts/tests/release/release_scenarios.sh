@@ -39,11 +39,14 @@ scenario_release_version_not_higher_than_the_tags() {
     origin_git tag "$tag" main || abort "could not tag"
   done
 
-  for tag in 9.9.5 9.10.0; do
-    run_confirmed "$tag"
-    assert_status 2
-    assert_contains "$RELEASE_ERRORS" "not higher than the tag 9.10.0" "$tag"
-  done
+  run_confirmed 9.9.5
+  assert_status 2
+  assert_contains "$RELEASE_ERRORS" "not higher than the tag 9.10.0" "9.9.5"
+
+  # An existing tag with no release PR is not "already released".
+  run_confirmed 9.10.0
+  assert_status 1
+  assert_contains "$RELEASE_ERRORS" "not the merge commit of a release PR" "9.10.0"
   assert_no_origin_branch
 }
 

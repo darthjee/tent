@@ -7,7 +7,8 @@
 #   (preflight.sh), read_remote_tags, resolve_version, highest_tag,
 #   version_greater (tags.sh), release_branch_name (summary.sh),
 #   check_no_release_branch, remember_start, create_release_commit,
-#   delete_release_branches (branch.sh), check_open_pr (resume.sh),
+#   delete_release_branches (branch.sh), check_already_released,
+#   check_untagged_release, check_open_pr (resume.sh),
 #   open_release_pr, wait_for_pr_checks (pr.sh), print_summary (summary.sh),
 #   confirm, merge_release_pr (merge.sh), read_merge_commit,
 #   wait_for_main_checks (main_ci.sh), publish_tag (tags.sh)
@@ -96,6 +97,8 @@ main() {
   RELEASE_BRANCH="$(release_branch_name "$RELEASE_VERSION")"
   remember_start || exit 1
 
+  check_already_released || exit 1
+  check_untagged_release || exit 1
   check_open_pr || exit 1
   check_higher_than_tags || exit $?
 

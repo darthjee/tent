@@ -1,9 +1,12 @@
-# What an earlier run left behind: the release PRs, read with gh. Only PRs with
-# base main, from this repository and with a release branch name count.
+# What an earlier run left behind, read from the tags and the release PRs: a
+# version already released, one merged but not tagged and an open PR. Only PRs
+# with base main, from this repository and with a release branch name count.
 #
-# Globals used: RELEASE_VERSION
+# Globals used: RELEASE_VERSION, VERSION_ARGUMENT
 # Globals set: PR_URL, PR_NUMBER, PR_HEAD
-# Functions used: retry_once (ci_wait.sh), parse_release_branch (summary.sh)
+# Functions used: retry_once, commit_checks, report_checks (ci_wait.sh),
+#   classify_checks (checks.sh), remote_tag_commit, version_greater (tags.sh),
+#   parse_release_branch, release_branch_name (summary.sh)
 
 # Prints the PRs of gh pr list, one per line:
 #
@@ -76,4 +79,100 @@ check_open_pr() {
   PR_NUMBER="$found_number"
   PR_URL="$found_url"
   PR_HEAD="$found_head"
+}
+
+is_explicit_version() {
+  [[ "$VERSION_ARGUMENT" != "major" && "$VERSION_ARGUMENT" != "minor" \
+    && "$VERSION_ARGUMENT" != "patch" ]]
+}
+
+# For an explicit version that has a tag: exits 0 when the tag is on the merge
+# commit of its release PR, and returns 1 for any other tag, or a failed query.
+# The PR is looked up by its branch, so that old releases are still found.
+check_already_released() {
+  local tagged lines version number url head merge
+
+  is_explicit_version || return 0
+  tagged="$(remote_tag_commit "$RELEASE_VERSION")"
+  [[ -n "$tagged" ]] || return 0
+
+  lines="$(list_release_prs --state merged \
+    --head "$(release_branch_name "$RELEASE_VERSION")")" || return 1
+  while IFS=$'\t' read -r version number url head merge; do
+    if [[ "$version" == "$RELEASE_VERSION" && "$merge" == "$tagged" ]]; then
+      echo "$RELEASE_VERSION is already released: $url"
+      exit 0
+    fi
+  done <<< "$lines"
+
+  echo "The tag $RELEASE_VERSION is on $tagged, which is not the merge commit of a release PR" >&2
+  return 1
+}
+
+# Prints how to finish by hand a release whose merge commit is green. A local
+# tag is left by a failed tag push.
+print_tag_commands() {
+  local version="$1" sha="$2" push local_commit
+
+  push="git push --no-follow-tags origin refs/tags/$version"
+  if ! git show-ref --verify --quiet "refs/tags/$version"; then
+    echo "CI is green. Finish the release with:" >&2
+    echo "  git fetch origin && git tag $version $sha && $push" >&2
+    return 0
+  fi
+
+  local_commit="$(git rev-parse --verify "refs/tags/$version^{commit}")" || local_commit="an unknown object"
+  if [[ "$local_commit" == "$sha" ]]; then
+    echo "CI is green and the local tag is there. Push it with:" >&2
+    echo "  $push" >&2
+  else
+    echo "CI is green, but the local tag $version is on $local_commit, not on $sha" >&2
+  fi
+}
+
+# Checks the CI of the merge commit once and prints what can be done. A failed
+# query is not green, so no tag command is printed for it.
+report_untagged() {
+  local version="$1" sha="$2" lines result=""
+
+  echo "$version was merged but not tagged (merge commit $sha)" >&2
+  if lines="$(retry_once commit_checks "$sha")"; then
+    result="$(printf '%s' "$lines" | classify_checks)"
+  fi
+
+  if [[ "$result" == "green" ]]; then
+    print_tag_commands "$version" "$sha"
+    return 0
+  fi
+
+  if [[ -n "$result" ]]; then
+    report_checks "$result"
+  else
+    echo "CI: could not be queried" >&2
+  fi
+  echo "Re-run CI on that commit and run this again, or release a version higher than $version explicitly" >&2
+}
+
+# Looks at the highest merged release. Returns 1 when it has no tag, unless an
+# explicit higher version is skipping it, or when the query fails.
+check_untagged_release() {
+  local lines version number url head merge highest="" sha=""
+
+  lines="$(list_release_prs --state merged --limit 200)" || return 1
+  while IFS=$'\t' read -r version number url head merge; do
+    [[ -n "$version" ]] || continue
+    if [[ -z "$highest" ]] || version_greater "$version" "$highest"; then
+      highest="$version"
+      sha="$merge"
+    fi
+  done <<< "$lines"
+
+  [[ -n "$highest" && -z "$(remote_tag_commit "$highest")" ]] || return 0
+
+  if is_explicit_version && version_greater "$RELEASE_VERSION" "$highest"; then
+    echo "Warning: $highest was merged but not tagged; it is being skipped" >&2
+    return 0
+  fi
+  report_untagged "$highest" "$sha"
+  return 1
 }
