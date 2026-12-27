@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
 #
-# Stubbed gh: answers only the reads of the CI waits, already filtered, so the
-# -q expressions are not covered.
+# Stubbed gh: answers the reads of the script, already filtered, so the -q
+# expressions are not covered, and creates and merges the PR.
 #
-# Each query (pr_state, merge_commit, check_runs, statuses) has a directory in
+# Each query (pr_state, merge_commit, merged_state, check_runs, statuses) has a
+# directory in
 # STUB_DIR with numbered responses, N.out and N.status. The Nth call gets the
 # Nth response, and the last one repeats. Every call is logged to gh.log, and
 # the calls of each query are counted in its directory.
 #
-# Globals used: STUB_DIR
+# "pr create" prints a PR URL and, unless a scenario set responses, writes
+# pr_state from the head on the bare origin. "pr merge" checks
+# --match-head-commit and makes a real squash commit on origin's main.
+#
+# Files a scenario may write in STUB_DIR:
+#   auth_fails, create_fails  the command fails
+#   merge_mode                "fail": no merge; "fail_after": merged, but fails
+#   tag_during_main_wait      "version merge|parent [annotated]": tags origin on
+#                             the first check query of the merge commit
+#   interrupt_merge           sends Ctrl-C to the script instead of merging
+#
+# Globals used: STUB_DIR, ORIGIN_DIR (only to create and merge)
 set -uo pipefail
 
 printf '%s\n' "$*" >> "$STUB_DIR/gh.log"
@@ -18,17 +30,103 @@ unknown() {
   exit 64
 }
 
+origin() {
+  git --git-dir="$ORIGIN_DIR" "$@"
+}
+
+# Writes the only response of a query, unless it has one already.
+default_response() {
+  [[ ! -d "$STUB_DIR/$1" ]] || return 0
+  mkdir -p "$STUB_DIR/$1"
+  printf '%s\n' "$2" > "$STUB_DIR/$1/1.out"
+  echo 0 > "$STUB_DIR/$1/1.status"
+}
+
+create_pr() {
+  local head=""
+
+  [[ ! -f "$STUB_DIR/create_fails" ]] || exit 1
+  while [[ $# -gt 0 ]]; do
+    [[ "$1" != "--head" ]] || head="$2"
+    shift
+  done
+  echo "$head" > "$STUB_DIR/pr_branch"
+  default_response pr_state \
+    "$(printf 'OPEN\tfalse\t%s\tMERGEABLE' "$(origin rev-parse "refs/heads/$head")")"
+  echo "https://github.com/darthjee/tent/pull/7"
+}
+
+# Arguments, as the script passes them:
+#   <pr> --squash --match-head-commit <sha> --subject <subject> --body <body>
+merge_pr() {
+  local sha="$4" subject="$6" mode="" head commit
+
+  if [[ -f "$STUB_DIR/interrupt_merge" ]]; then
+    kill -INT "$PPID"
+    exit 1
+  fi
+  [[ ! -f "$STUB_DIR/merge_mode" ]] || mode="$(cat "$STUB_DIR/merge_mode")"
+  [[ "$mode" != "fail" ]] || exit 1
+
+  head="$(origin rev-parse "refs/heads/$(cat "$STUB_DIR/pr_branch")")" || exit 1
+  [[ "$sha" == "$head" ]] || exit 1
+  commit="$(origin commit-tree "$head^{tree}" -p refs/heads/main -m "$subject")" || exit 1
+  origin update-ref refs/heads/main "$commit" || exit 1
+
+  echo "$commit" > "$STUB_DIR/merged_sha"
+  default_response merge_commit "$commit"
+  default_response merged_state MERGED
+  [[ "$mode" != "fail_after" ]] || exit 1
+}
+
+tag_origin() {
+  local version target kind sha
+
+  [[ -f "$STUB_DIR/tag_during_main_wait" && -f "$STUB_DIR/merged_sha" ]] || return 0
+  sha="$(cat "$STUB_DIR/merged_sha")"
+  [[ "$1" == *"$sha"* ]] || return 0
+  read -r version target kind < "$STUB_DIR/tag_during_main_wait"
+  [[ "$target" != "parent" ]] || sha="$sha^"
+  if [[ "$kind" == "annotated" ]]; then
+    origin tag -a -m "$version" "$version" "$sha" || exit 1
+  else
+    origin tag "$version" "$sha" || exit 1
+  fi
+  rm "$STUB_DIR/tag_during_main_wait"
+}
+
+case "${1:-} ${2:-}" in
+  "auth status")
+    [[ ! -f "$STUB_DIR/auth_fails" ]] || exit 1
+    exit 0
+    ;;
+  "pr create")
+    shift 2
+    create_pr "$@"
+    exit 0
+    ;;
+  "pr merge")
+    shift 2
+    merge_pr "$@"
+    exit 0
+    ;;
+esac
+
 query=""
 case "${1:-} ${2:-}" in
   "pr view")
     case "${4:-} ${5:-}" in
       "--json state,isDraft,headRefOid,mergeable") query=pr_state ;;
       "--json mergeCommit") query=merge_commit ;;
+      "--json state") query=merged_state ;;
     esac
     ;;
   "api --paginate")
     case "${3:-}" in
-      "repos/{owner}/{repo}/commits/"*"/check-runs?per_page=100") query=check_runs ;;
+      "repos/{owner}/{repo}/commits/"*"/check-runs?per_page=100")
+        query=check_runs
+        tag_origin "$3"
+        ;;
       "repos/{owner}/{repo}/commits/"*"/status?per_page=100") query=statuses ;;
     esac
     ;;

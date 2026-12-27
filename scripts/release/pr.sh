@@ -1,8 +1,37 @@
-# The release pull request. For now, only the wait for its CI.
+# The release pull request: push, creation and the wait for its CI.
 #
 # Globals used: CI_STOP_CODE, CI_GREEN_ALLOWED (ci_wait.sh)
-# Globals set: CI_WATCHED_PR, CI_STOP_CODE, CI_GREEN_ALLOWED
-# Functions used: poll_until_settled (ci_wait.sh)
+# Globals set: CI_WATCHED_PR, CI_STOP_CODE, CI_GREEN_ALLOWED, PR_NUMBER, PR_URL
+# Functions used: poll_until_settled (ci_wait.sh), release_title,
+#   release_pr_body (summary.sh)
+
+# Pushes the release branch and opens its PR, setting PR_URL and PR_NUMBER.
+# Neither is retried. Returns 1 on any failure.
+open_release_pr() {
+  local branch="$1" version="$2" previous="$3" output url number
+
+  git push --quiet --no-follow-tags origin "refs/heads/$branch:refs/heads/$branch" || {
+    echo "Could not push $branch" >&2
+    return 1
+  }
+  output="$(gh pr create --base main --head "$branch" \
+    --title "$(release_title "$version")" \
+    --body "$(release_pr_body "$version" "$previous")")" || {
+    echo "Could not create the PR" >&2
+    return 1
+  }
+
+  url="$(printf '%s\n' "$output" | grep -E '^https://[^ ]+/pull/[^/ ]+$' | sed -n '$p')" || url=""
+  number="${url##*/}"
+  if [[ ! "$number" =~ ^[0-9]+$ ]]; then
+    echo "Could not read the PR number from the output of gh: $output" >&2
+    return 1
+  fi
+
+  PR_URL="$url"
+  PR_NUMBER="$number"
+  echo "Opened $PR_URL"
+}
 
 # Guard of the PR wait: checks that the PR can still be merged at the watched
 # sha. Returns 1 for a failed query.
