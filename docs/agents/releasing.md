@@ -2,7 +2,7 @@
 
 `scripts/release.sh` releases Tent: it bumps the version, opens the pull request, waits for CI, squash merges, waits for CI on `main` and pushes the tag. The tag pipeline then publishes.
 
-The script runs on the host, not in Docker, as it needs the maintainer's `git` and `gh` credentials.
+The script runs on the host, not in Docker, as it needs the maintainer's `git` and `gh` credentials. Its internals are in [Release Script](architecture/release-script.md).
 
 ## Before releasing
 
@@ -20,7 +20,7 @@ scripts/release.sh <X.Y.Z|major|minor|patch> [--yes] [--dry-run] [--help]
 | Argument | Meaning |
 |----------|---------|
 | `X.Y.Z` | Release this version. |
-| `major`, `minor`, `patch` | Count from the version on `origin/main`. |
+| `major`, `minor`, `patch` | Count from the version on `origin/main`: `X+1.0.0`, `X.Y+1.0` and `X.Y.Z+1`. |
 | `--yes` | Skip the confirmations, including the one before the tag, which publishes. No check is skipped. |
 | `--dry-run` | Stop after the local commit: no push, PR, merge or tag. When there is an earlier run to resume or finish, only report it. |
 | `--help` | Print the usage. Running with no argument does the same. |
@@ -36,7 +36,9 @@ The run goes through these steps:
 5. Ask for confirmation, then tag the merge commit and push the tag. This publishes.
 6. Delete the local and remote release branches.
 
-Each CI wait times out after 45 minutes. The script does not wait for the tag pipeline: it prints where to follow it.
+Only `y` or `yes` confirms. Any other answer, including no input, stops with `6`.
+
+Each CI wait times out after 45 minutes, or after 10 if `test-and-release` never appears. The script does not wait for the tag pipeline: it prints where to follow it.
 
 The starting branch is restored on every exit. If the run started on the release branch and finishes the release, it ends detached at `origin/main`. If the tree is dirty at the end, the script stays where it is and discards nothing.
 
@@ -47,6 +49,8 @@ A `--dry-run` with nothing to resume leaves the local release branch behind. Del
 ```bash
 git branch -D release/project-X.Y.Z
 ```
+
+> Folded from spec `docs/agents/specs/release-script/specs.md` by #431.
 
 ## Exit codes
 
@@ -61,6 +65,8 @@ git branch -D release/project-X.Y.Z
 | `6` | Confirmation declined or no input. |
 
 Ctrl-C exits with `130`.
+
+> Folded from spec `docs/agents/specs/release-script/specs.md` by #431.
 
 ## Resuming
 
@@ -85,6 +91,7 @@ An open release PR whose version is lower than an existing tag cannot be resumed
 |------|------------|------------|
 | CI failed, conflicts or timeout on the PR | PR open | Fix or re-run CI and run again, or close the PR and delete the branch. |
 | Declined before the merge | PR open | Run again. |
+| PR merged outside the script during the CI wait (exit `5`) | Merged, untagged | See [Merged but untagged](#merged-but-untagged). |
 | CI failed, timeout or declined after the merge | Merged, untagged | See [Merged but untagged](#merged-but-untagged). |
 | Tag push failed | Local tag kept | Run the printed command: `git push --no-follow-tags origin refs/tags/X.Y.Z`. |
 | Nothing to bump | The version is already on `origin/main` | It was bumped outside the script: tag it by hand. |
@@ -104,6 +111,8 @@ When it stops, it checks the CI of the merge commit once:
   If the local tag is already there, it prints only the push.
 
 - **Not green:** re-run CI on that commit and run again, or release a higher explicit version.
+
+> Folded from spec `docs/agents/specs/release-script/specs.md` by #431.
 
 ## Releasing by hand
 

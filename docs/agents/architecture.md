@@ -9,6 +9,7 @@ How Tent is put together, split by topic.
 - [Content and Support Classes](architecture/content-and-support.md) — the cache and file abstractions, the HTTP client, utils, validators, exceptions and the manual class loader.
 - [Logging](architecture/logging.md) — `Logger` and `LOG_LEVEL`, the debug log messages, the Apache access and error logs, PHP error output and server identity.
 - [Dev Applications](architecture/dev-apps.md) — the mock dev API and the dev frontend.
+- [Release Script](architecture/release-script.md) — the internals of `scripts/release.sh`: structure, flow, CI waiting, tests and release tag filter.
 
 ## Testing Conventions
 
